@@ -1,0 +1,172 @@
+"""Focused test suite for seootter v2 core (DB parity, 2026 AIO drops, EN+AR gaps, e-commerce audit)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from seootter.adapters.web import parse_html_document
+from seootter.analysis.audit import audit_page
+from seootter.analysis.gaps import find_content_gaps
+from seootter.analysis.search import (
+    get_aio_drops,
+    get_cannibalization,
+    get_quick_wins,
+    get_stored_totals,
+)
+from seootter.db import Database
+from seootter.models import QueryMetric
+
+
+def _seed_db(tmp_path: Path) -> Database:
+    db = Database(tmp_path / "test.db")
+    db.ensure_schema()
+    db.add_website("https://example.com", "Example", lang="en")
+
+    # Previous period: 2026-10-01 .. 2026-10-02
+    db.store_gsc_day(
+        "sc-domain:example.com",
+        "2026-10-01",
+        rows=[
+            {
+                "keys": ["best running shoes", "https://example.com/shoes", "usa", "mobile"],
+                "clicks": 50,
+                "impressions": 500,
+                "ctr": 0.10,
+                "position": 3.0,
+            },
+            {
+                "keys": ["cheap running shoes", "https://example.com/shoes", "usa", "mobile"],
+                "clicks": 10,
+                "impressions": 400,
+                "ctr": 0.025,
+                "position": 12.0,
+            },
+        ],
+        totals={"clicks": 70, "impressions": 1000, "ctr": 0.07, "position": 6.5},
+    )
+    # Current period: 2026-10-02 .. 2026-10-02 (impressions UP, position steady, CTR crushed -> AIO drop!)
+    db.store_gsc_day(
+        "sc-domain:example.com",
+        "2026-10-02",
+        rows=[
+            {
+                "keys": ["best running shoes", "https://example.com/shoes", "usa", "mobile"],
+                "clicks": 18,
+                "impressions": 600,
+                "ctr": 0.03,
+                "position": 3.2,
+            },
+            {
+                "keys": ["cheap running shoes", "https://example.com/shoes", "usa", "mobile"],
+                "clicks": 8,
+                "impressions": 300,
+                "ctr": 0.0267,
+                "position": 11.0,
+            },
+            {
+                "keys": ["cheap running shoes", "https://example.com/blog/budget-shoes", "usa", "mobile"],
+                "clicks": 4,
+                "impressions": 200,
+                "ctr": 0.02,
+                "position": 14.0,
+            },
+        ],
+        totals={"clicks": 35, "impressions": 1200, "ctr": 0.029, "position": 7.1},
+    )
+    return db
+
+
+def test_stored_totals_and_wins_and_aio_drops(tmp_path: Path) -> None:
+    db = _seed_db(tmp_path)
+
+    totals = get_stored_totals(db, "sc-domain:example.com", "2026-10-02", "2026-10-02")
+    assert totals.source == "local_ungrouped_totals"
+    assert totals.clicks == 35
+    assert totals.impressions == 1200
+
+    wins = get_quick_wins(db, "sc-domain:example.com", "2026-10-02", "2026-10-02", min_impressions=100)
+    assert len(wins) == 1
+    assert wins[0].query == "cheap running shoes"
+    # Impression-weighted position: (11*300 + 14*200) / 500 = 12.2
+    assert wins[0].position == 12.2
+
+    drops = get_aio_drops(db, "sc-domain:example.com", "2026-10-02", "2026-10-02", min_impressions=200)
+    assert len(drops) == 1
+    assert drops[0].target == "best running shoes"
+    assert drops[0].ctr_drop_pct == 70.0
+
+    canob = get_cannibalization(db, "sc-domain:example.com", "2026-10-02", "2026-10-02", min_impressions=100)
+    assert len(canob) == 1
+    assert canob[0].page_count == 2
+
+
+def test_arabic_and_english_content_gaps() -> None:
+    html = """
+    <html lang="ar"><head><title>دليل عزل الأسطح بالفوم</title></head>
+    <body><h1>عزل الاسطح بالفوم</h1><p>نشرح هنا مميزات عزل الفوم الحراري والمائي للمباني.</p></body></html>
+    """
+    doc = parse_html_document("https://awazly.com/foam", html)
+    queries = [
+        QueryMetric(query="عزل الأسطح بالفوم", clicks=20, impressions=500, ctr=0.04, position=4.0),
+        QueryMetric(query="كم سعر متر عزل الفوم", clicks=5, impressions=300, ctr=0.016, position=9.0),
+    ]
+    gaps = find_content_gaps(doc, queries, min_impressions=20)
+    assert len(gaps) == 1
+    assert gaps[0].query == "كم سعر متر عزل الفوم"
+    assert gaps[0].is_question is True
+    assert "سعر" in gaps[0].missing_terms
+
+
+def test_ecommerce_product_audit() -> None:
+    html = """
+    <html>
+      <head>
+        <title>Organic Whey Protein 2kg — Fast Shipping</title>
+        <meta name="description" content="Clean whey protein powder with 25g protein per scoop and verified lab tests." />
+        <link rel="canonical" href="https://store.example.com/products/whey-2kg" />
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Organic Whey Protein 2kg",
+            "image": "https://store.example.com/whey.jpg",
+            "offers": {
+              "@type": "Offer",
+              "price": "49.99",
+              "priceCurrency": "USD"
+            }
+          }
+        </script>
+      </head>
+      <body>
+        <h1>Organic Whey Protein 2kg</h1>
+        <p>Detailed product overview with lab results and usage guide.</p>
+        <a href="/shipping">Shipping</a><a href="/returns">Returns</a><a href="/faq">FAQ</a>
+        <img src="/whey.jpg" />
+      </body>
+    </html>
+    """
+    doc = parse_html_document("https://store.example.com/products/whey-2kg", html)
+    audit = audit_page(doc)
+
+    assert audit.is_ecommerce_page is True
+    assert "Product" in audit.schema_types
+    codes = {i.code for i in audit.issues}
+    assert "missing_image_alt" in codes
+    assert "schema_product_merchant_fields" in codes
+    # Missing offers.availability, offers.hasMerchantReturnPolicy, offers.shippingDetails
+    product_finding = next(f for f in audit.schema_findings if f.schema_type == "Product")
+    assert "offers.availability" in product_finding.missing_recommended
+    assert "offers.hasMerchantReturnPolicy" in product_finding.missing_recommended
+
+
+def test_mcp_server_registers_tools(tmp_path: Path) -> None:
+    from seootter.mcp_server import create_mcp_server
+
+    db = _seed_db(tmp_path)
+    server = create_mcp_server(db_path=str(db.path))
+    tools = [t.name for t in server._tool_manager.list_tools()]
+    assert {"list_websites", "get_visibility", "quick_wins", "aio_ctr_drops", "audit_url"}.issubset(
+        set(tools)
+    )
+

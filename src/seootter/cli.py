@@ -1,0 +1,455 @@
+"""Single, clean Typer CLI for seootter v2 (`seootter <command> --json` + `seootter mcp`)."""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated, Any
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from . import __version__
+from .adapters import discover_adapters, get_source
+from .analysis.audit import audit_page
+from .analysis.gaps import find_content_gaps
+from .analysis.search import (
+    get_aio_drops,
+    get_cannibalization,
+    get_quick_wins,
+    get_stored_totals,
+    get_top_pages,
+    get_top_queries,
+    resolve_analysis_window,
+)
+from .config import Settings
+from .db import Database
+from .models import VisibilityReport
+from .providers.gsc import GSCProvider, date_window, previous_window
+
+app = typer.Typer(
+    name="seootter",
+    help="Lean, local-first SEO intelligence CLI and MCP server for any website or store.",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+def _emit_json(payload: Any) -> None:
+    if hasattr(payload, "model_dump"):
+        payload = payload.model_dump()
+    elif isinstance(payload, list):
+        payload = [x.model_dump() if hasattr(x, "model_dump") else x for x in payload]
+    typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _load_db(db_path: str | None = None) -> Database:
+    settings = Settings.load(db_path=db_path)
+    db = Database(settings.db_path)
+    db.ensure_schema()
+    return db
+
+
+@app.command()
+def version() -> None:
+    """Print seootter version."""
+    typer.echo(f"seootter {__version__}")
+
+
+@app.command()
+def sites(
+    as_json: Annotated[bool, typer.Option("--json", help="Emit JSON output")] = False,
+    db: Annotated[str | None, typer.Option("--db", help="Override SQLite DB path")] = None,
+) -> None:
+    """List registered websites and their local GSC history coverage."""
+    database = _load_db(db)
+    rows = []
+    for w in database.list_websites():
+        prop = database.resolve_site_url(str(w.id))
+        min_d, max_d, count = database.get_data_date_bounds(prop)
+        rows.append(
+            {
+                "id": w.id,
+                "name": w.name,
+                "url": w.url,
+                "lang": w.lang,
+                "gsc_property": prop,
+                "min_date": min_d,
+                "max_date": max_d,
+                "rows": count,
+            }
+        )
+
+    if as_json:
+        _emit_json(rows)
+        return
+
+    table = Table(title="Registered Websites")
+    table.add_column("ID", justify="right", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("URL")
+    table.add_column("Lang", justify="center")
+    table.add_column("History")
+    table.add_column("Rows", justify="right")
+    for r in rows:
+        span = f"{r['min_date']} → {r['max_date']}" if r["min_date"] else "—"
+        table.add_row(str(r["id"]), r["name"], r["url"], r["lang"], span, f"{r['rows']:,}")
+    console.print(table)
+
+
+@app.command("add-site")
+def add_site(
+    url: Annotated[str, typer.Argument(help="Website URL, e.g. https://example.com")],
+    name: Annotated[str, typer.Argument(help="Short site name")],
+    lang: Annotated[str, typer.Option("--lang", help="Primary language code (en, ar, ...)")] = "en",
+    site_type: Annotated[str, typer.Option("--type", help="Site type (web, shopify, wuilt, astro, ...)")] = "web",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Register or update a website in the local database."""
+    database = _load_db(db)
+    site = database.add_website(url=url, name=name, lang=lang, site_type=site_type)
+    if as_json:
+        _emit_json(site)
+        return
+    console.print(f"Saved website [bold]{site.name}[/bold] (id={site.id}, url={site.url})")
+
+
+@app.command()
+def sync(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days", help="Finalized days back to sync")] = 30,
+    start_date: Annotated[str | None, typer.Option("--start-date")] = None,
+    end_date: Annotated[str | None, typer.Option("--end-date")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+    token: Annotated[str | None, typer.Option("--token", help="Path to OAuth token.pickle")] = None,
+) -> None:
+    """Incrementally sync missing finalized GSC days into local SQLite."""
+    settings = Settings.load(db_path=db, token_path=token)
+    database = Database(settings.db_path)
+    database.ensure_schema()
+    prop = database.resolve_site_url(site)
+
+    provider = GSCProvider(settings.secrets_path, settings.token_path)
+    result = provider.sync_missing_days(
+        database, prop, days=days, start_date=start_date, end_date=end_date
+    )
+
+    if as_json:
+        _emit_json(result)
+    else:
+        console.print(
+            f"[bold]{result.site_url}[/bold] ({result.start_date} → {result.end_date}): "
+            f"synced [green]{len(result.synced_days)}[/green] days "
+            f"({result.total_records:,} rows), skipped {result.skipped_days}, "
+            f"failed [red]{len(result.failed_days)}[/red]."
+        )
+        for fail in result.failed_days:
+            console.print(f"  [red]FAIL[/red] {fail['date']}: {fail['error']}")
+
+    if result.failed_days:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def visibility(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    start_date: Annotated[str | None, typer.Option("--start-date")] = None,
+    end_date: Annotated[str | None, typer.Option("--end-date")] = None,
+    live: Annotated[bool, typer.Option("--live", help="Fetch ungrouped totals live from GSC API")] = False,
+    limit: Annotated[int, typer.Option("--limit")] = 10,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Compare current vs previous window clicks, impressions, CTR, and position."""
+    settings = Settings.load(db_path=db)
+    database = Database(settings.db_path)
+    database.ensure_schema()
+    prop = database.resolve_site_url(site)
+
+    if live:
+        s_date, e_date = date_window(days=days, start_date=start_date, end_date=end_date)
+        p_start, p_end = previous_window(s_date, e_date)
+        provider = GSCProvider(settings.secrets_path, settings.token_path)
+        curr = provider.fetch_totals(prop, s_date, e_date)
+        prev = provider.fetch_totals(prop, p_start, p_end)
+    else:
+        s_date, e_date = resolve_analysis_window(
+            database, prop, days=days, start_date=start_date, end_date=end_date
+        )
+        p_start, p_end = previous_window(s_date, e_date)
+        curr = get_stored_totals(database, prop, s_date, e_date)
+        prev = get_stored_totals(database, prop, p_start, p_end)
+
+    report = VisibilityReport(
+        site_url=prop,
+        start_date=s_date,
+        end_date=e_date,
+        prev_start_date=p_start,
+        prev_end_date=p_end,
+        current=curr,
+        previous=prev,
+        top_queries=get_top_queries(database, prop, s_date, e_date, limit=limit),
+        top_pages=get_top_pages(database, prop, s_date, e_date, limit=limit),
+    )
+
+    if as_json:
+        _emit_json(report)
+        return
+
+    table = Table(title=f"Visibility: {prop} ({s_date} → {e_date} vs {p_start} → {p_end})")
+    table.add_column("Metric", style="bold")
+    table.add_column("Previous", justify="right")
+    table.add_column("Current", justify="right")
+    table.add_column("Source", style="dim")
+    table.add_row("Clicks", f"{prev.clicks:,}", f"{curr.clicks:,}", curr.source)
+    table.add_row("Impressions", f"{prev.impressions:,}", f"{curr.impressions:,}", curr.source)
+    table.add_row("CTR", f"{prev.ctr * 100:.2f}%", f"{curr.ctr * 100:.2f}%", curr.source)
+    table.add_row("Avg Position", f"{prev.position:.2f}", f"{curr.position:.2f}", curr.source)
+    console.print(table)
+
+
+@app.command()
+def wins(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    min_impressions: Annotated[int, typer.Option("--min-impressions")] = 100,
+    min_pos: Annotated[float, typer.Option("--min-pos")] = 5.0,
+    max_pos: Annotated[float, typer.Option("--max-pos")] = 25.0,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Find high-impression striking-distance queries (positions 5–25)."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    s_date, e_date = resolve_analysis_window(database, prop, days=days)
+    items = get_quick_wins(
+        database,
+        prop,
+        s_date,
+        e_date,
+        min_impressions=min_impressions,
+        min_position=min_pos,
+        max_position=max_pos,
+        limit=limit,
+    )
+    if as_json:
+        _emit_json({"site_url": prop, "window": [s_date, e_date], "wins": [i.model_dump() for i in items]})
+        return
+
+    table = Table(title=f"Quick Wins: {prop} ({s_date} → {e_date})")
+    table.add_column("Query", style="bold")
+    table.add_column("Impr", justify="right")
+    table.add_column("Clicks", justify="right")
+    table.add_column("Pos", justify="right")
+    table.add_column("CTR", justify="right")
+    table.add_column("Top Page", overflow="fold")
+    for item in items:
+        table.add_row(
+            item.query,
+            f"{item.impressions:,}",
+            f"{item.clicks:,}",
+            f"{item.position:.1f}",
+            f"{item.ctr * 100:.1f}%",
+            item.page or "",
+        )
+    console.print(table)
+
+
+@app.command("aio-drops")
+def aio_drops(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    by: Annotated[str, typer.Option("--by", help="Group by 'query' or 'page'")] = "query",
+    min_impressions: Annotated[int, typer.Option("--min-impressions")] = 200,
+    min_ctr_drop: Annotated[float, typer.Option("--min-ctr-drop", help="Minimum relative CTR drop %")] = 20.0,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Detect 2026 AI Overview / zero-click CTR erosion (impressions & rank steady, CTR falling)."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    s_date, e_date = resolve_analysis_window(database, prop, days=days)
+    drops = get_aio_drops(
+        database,
+        prop,
+        s_date,
+        e_date,
+        by=by,
+        min_impressions=min_impressions,
+        min_ctr_drop_pct=min_ctr_drop,
+        limit=limit,
+    )
+    if as_json:
+        _emit_json({"site_url": prop, "window": [s_date, e_date], "drops": [d.model_dump() for d in drops]})
+        return
+
+    table = Table(title=f"AI Overview / CTR Drops ({by}): {prop} ({s_date} → {e_date})")
+    table.add_column(by.title(), style="bold", overflow="fold")
+    table.add_column("Impr (Prev→Curr)", justify="right")
+    table.add_column("CTR (Prev→Curr)", justify="right")
+    table.add_column("CTR Drop", justify="right", style="red")
+    table.add_column("Pos (Prev→Curr)", justify="right")
+    for d in drops:
+        table.add_row(
+            d.target,
+            f"{d.prev_impressions:,} → {d.curr_impressions:,}",
+            f"{d.prev_ctr * 100:.1f}% → {d.curr_ctr * 100:.1f}%",
+            f"-{d.ctr_drop_pct:.1f}%",
+            f"{d.prev_position:.1f} → {d.curr_position:.1f}",
+        )
+    console.print(table)
+
+
+@app.command()
+def cannibalization(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    min_impressions: Annotated[int, typer.Option("--min-impressions")] = 100,
+    limit: Annotated[int, typer.Option("--limit")] = 15,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Find queries where multiple pages on your site compete for the same impressions."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    s_date, e_date = resolve_analysis_window(database, prop, days=days)
+    items = get_cannibalization(database, prop, s_date, e_date, min_impressions=min_impressions, limit=limit)
+    if as_json:
+        _emit_json({"site_url": prop, "window": [s_date, e_date], "items": [i.model_dump() for i in items]})
+        return
+
+    table = Table(title=f"Keyword Cannibalization: {prop} ({s_date} → {e_date})")
+    table.add_column("Query", style="bold")
+    table.add_column("Impr", justify="right")
+    table.add_column("Pages", justify="right")
+    table.add_column("Competing URLs", overflow="fold")
+    for item in items:
+        urls = "\n".join(f"{p.page} (pos {p.position:.1f}, {p.impressions} imp)" for p in item.pages[:3])
+        table.add_row(item.query, f"{item.total_impressions:,}", str(item.page_count), urls)
+    console.print(table)
+
+
+@app.command()
+def gaps(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    page_url: Annotated[str, typer.Argument(help="Live URL to inspect for missing GSC queries")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    min_impressions: Annotated[int, typer.Option("--min-impressions")] = 20,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    adapter: Annotated[str, typer.Option("--adapter", help="SiteSource adapter name")] = "web",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Compare any live page against its real GSC queries to surface unanswered topics & questions."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    s_date, e_date = resolve_analysis_window(database, prop, days=days)
+    queries = get_top_queries(database, prop, s_date, e_date, page_url=page_url, sort_by="impressions", limit=150)
+    doc = get_source(adapter).fetch_page(page_url)
+    found = find_content_gaps(doc, queries, min_impressions=min_impressions, limit=limit)
+
+    if as_json:
+        _emit_json(
+            {
+                "site_url": prop,
+                "page_url": page_url,
+                "window": [s_date, e_date],
+                "title": doc.title,
+                "word_count": doc.word_count,
+                "gaps": [g.model_dump() for g in found],
+            }
+        )
+        return
+
+    table = Table(title=f"Content Gaps: {page_url} ({s_date} → {e_date})")
+    table.add_column("Query", style="bold")
+    table.add_column("Impr", justify="right")
+    table.add_column("Pos", justify="right")
+    table.add_column("Question?", justify="center")
+    table.add_column("Missing Terms")
+    for g in found:
+        table.add_row(
+            g.query,
+            f"{g.impressions:,}",
+            f"{g.position:.1f}",
+            "yes" if g.is_question else "",
+            ", ".join(g.missing_terms),
+        )
+    console.print(table)
+
+
+@app.command()
+def audit(
+    url: Annotated[str, typer.Argument(help="Any live URL to audit (blog, docs, or e-commerce product)")],
+    adapter: Annotated[str, typer.Option("--adapter")] = "web",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Zero-config live HTML + 2026 e-commerce Product/Offer JSON-LD audit on any website."""
+    doc = get_source(adapter).fetch_page(url)
+    result = audit_page(doc)
+
+    if as_json:
+        _emit_json(result)
+        return
+
+    console.print(f"[bold]{result.url}[/bold] (HTTP {result.status_code}, {result.word_count} words)")
+    console.print(f"Title ({result.title_length} chars): {result.title or '(missing)'}")
+    console.print(f"Canonical: {result.canonical or '(missing)'} | Schemas: {', '.join(result.schema_types) or 'none'}")
+    if not result.issues:
+        console.print("[green]No technical or schema issues found.[/green]")
+        return
+
+    table = Table(title="Audit Findings")
+    table.add_column("Severity", style="bold")
+    table.add_column("Code")
+    table.add_column("Message")
+    colors = {"error": "red", "warning": "yellow", "info": "cyan"}
+    for issue in result.issues:
+        c = colors[issue.severity]
+        table.add_row(f"[{c}]{issue.severity}[/{c}]", issue.code, issue.message)
+    console.print(table)
+
+
+@app.command()
+def urls(
+    site_url: Annotated[str, typer.Argument(help="Website root URL or sitemap.xml URL")],
+    limit: Annotated[int, typer.Option("--limit")] = 50,
+    adapter: Annotated[str, typer.Option("--adapter")] = "web",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Discover canonical URLs on any website via robots.txt & XML sitemaps."""
+    found = get_source(adapter).list_urls(site_url, limit=limit)
+    if as_json:
+        _emit_json({"site_url": site_url, "count": len(found), "urls": found})
+        return
+    for u in found:
+        typer.echo(u)
+
+
+@app.command()
+def adapters(
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List installed SiteSource / SiteWriter plugin adapters."""
+    found = {name: f"{cls.__module__}.{cls.__qualname__}" for name, cls in discover_adapters().items()}
+    if as_json:
+        _emit_json(found)
+        return
+    for name, target in sorted(found.items()):
+        console.print(f"[bold]{name}[/bold] -> {target}")
+
+
+@app.command()
+def mcp(
+    db: Annotated[str | None, typer.Option("--db", help="Override SQLite DB path")] = None,
+) -> None:
+    """Run the built-in stdio MCP server for Claude Code, Antigravity, Codex, or Cursor."""
+    from .mcp_server import create_mcp_server
+
+    server = create_mcp_server(db_path=db)
+    server.run(transport="stdio")
