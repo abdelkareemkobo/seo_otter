@@ -370,20 +370,33 @@ def get_cannibalization(
     with db.connect() as conn:
         rows = conn.execute(sql, (site_url, start_date, end_date, min_page_impressions)).fetchall()
 
-    grouped: dict[str, list[CannibalizedPage]] = {}
+    grouped: dict[str, dict[str, dict[str, float]]] = {}
     for r in rows:
-        grouped.setdefault(r["query"], []).append(
-            CannibalizedPage(
-                page=r["page"],
-                clicks=int(r["clicks"]),
-                impressions=int(r["impressions"]),
-                ctr=round(float(r["ctr"] or 0.0), 4),
-                position=round(float(r["position"] or 0.0), 2),
-            )
+        # Strip #anchor fragments so Google jump-links to the same page don't look like cannibalization
+        base_page = str(r["page"]).split("#", 1)[0]
+        bucket = grouped.setdefault(r["query"], {}).setdefault(
+            base_page, {"clicks": 0, "impressions": 0, "pos_weighted": 0.0}
         )
+        imp = int(r["impressions"])
+        bucket["clicks"] += int(r["clicks"])
+        bucket["impressions"] += imp
+        bucket["pos_weighted"] += float(r["position"] or 0.0) * imp
 
     results: list[CannibalizedQuery] = []
-    for query, pages in grouped.items():
+    for query, page_map in grouped.items():
+        pages = [
+            CannibalizedPage(
+                page=page,
+                clicks=int(agg["clicks"]),
+                impressions=int(agg["impressions"]),
+                ctr=round((agg["clicks"] / agg["impressions"]) if agg["impressions"] else 0.0, 4),
+                position=round(
+                    (agg["pos_weighted"] / agg["impressions"]) if agg["impressions"] else 0.0, 2
+                ),
+            )
+            for page, agg in page_map.items()
+            if agg["impressions"] >= min_page_impressions
+        ]
         if len(pages) < 2:
             continue
         pages.sort(key=lambda p: p.impressions, reverse=True)

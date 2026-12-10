@@ -53,7 +53,7 @@ SCHEMA_SPEC: dict[str, dict[str, list[str]]] = {
     },
 }
 
-ECOMMERCE_URL_HINTS = ("/product", "/products/", "/item/", "/shop/", "/store/", "/p/", "/منتج", "/متجر")
+ECOMMERCE_PATH_SEGMENTS = {"product", "products", "item", "shop", "store", "p", "منتج", "متجر"}
 
 
 def _has_path(obj: Any, dotted_path: str) -> bool:
@@ -105,8 +105,10 @@ def validate_jsonld(blocks: list[dict[str, Any]]) -> tuple[list[str], list[Schem
 def _looks_like_ecommerce(doc: PageDocument, schema_types: list[str]) -> bool:
     if any(t in ("Product", "Offer", "ProductGroup") for t in schema_types):
         return True
-    path = urlparse(doc.final_url or doc.url).path.lower()
-    return any(hint in path for hint in ECOMMERCE_URL_HINTS)
+    if any(t in ("Article", "BlogPosting", "NewsArticle") for t in schema_types):
+        return False
+    segments = [seg for seg in urlparse(doc.final_url or doc.url).path.lower().split("/") if seg]
+    return any(seg in ECOMMERCE_PATH_SEGMENTS for seg in segments)
 
 
 def audit_page(doc: PageDocument) -> PageAudit:
