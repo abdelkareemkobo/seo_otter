@@ -1,9 +1,0 @@
-project:
-  output-dir: _docs
-
-website:
-  title: "seootter"
-  site-url: "https://abdelkareemkobo.github.io/seootter"
-  description: "seo otter is an SEO to give you some help to optimize your content based on markdown for sites like astor, quarto"
-  repo-branch: main
-  repo-url: "https://github.com/abdelkareemkobo/seootter"

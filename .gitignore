@@ -156,6 +156,9 @@ checklink/cookies.txt
 #client credentials
 client_secrets.json
 token.pickle
+token.json
 nbs/data/seo.db
+evaluations/
+uv.lock
 
 *.db

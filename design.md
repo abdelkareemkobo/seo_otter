@@ -11,26 +11,17 @@ not WordPress.
 
 ## Integerations with other systems
 
-### Wuilt
+### Salaa
 
-- Connect with GSC Data correctly
-- Does wuilt support schema.org ?
+### Wordpress
 
-****
+### shopfiy
 
-- Wordpress
-- Salaa
-- shopfiy
-- odoo system
+### odoo system
 
-### Keyword Intelligence
+### easyorder egypt
 
-- [ ] smart missing queries filter
-  - use dspy signature
-  - cache the answers if they are not changed
-
-- [ ] Fuzzy keyword matching (`LIKE`) for `keyword_ranking`
-- [ ] DSPy filter for cannibalization noise reduction
+### sllr
 
 ### On-Page Technical SEO
 
@@ -38,46 +29,25 @@ not WordPress.
 - [ ] Meta robots / noindex detection
 - [ ] Hreflang tags
 
-### PageSpeed support
-
-- support PageSpeed for performance and errors suggestion into the report
-- store them in a database for reports
-
 ### Content Enhancements
 
 - [ ] Alt text suggestions
 - [ ] Broken link detection (async httpx 404 checks)
-- [ ] Manual focus keyword input + automatic secondary keyword assignment (needs UI)
-
----
-
-## 📋 Backlog
 
 ### Medium Priority
 
-- [ ] Internal linking suggestions (embedding-based)
 - [ ] Social meta (OpenGraph, Twitter Cards)
-- [ ] llms.txt generator
 
 ### Lower Priority
 
 - [ ] Full content near-duplicate detection (MinHash already in place)
 - [ ] NLP FAQ extraction (DSPy)
 - [ ] Image uniqueness / compression / lazy loading checks
-- [ ] PageSpeed tracking per page
-- [ ] Email SEO reports (weekly/monthly)
 - [ ] robots.txt / noindex controls
 
 ### Schema
 
 - [ ] Competitor schema analysis (browser extension — needs $5 store fee)
-
-### Web App (FastHTML)
-
-- [ ] Backlink checker
-- [ ] Site explorer
-
----
 
 ## 🔮 Future / Ideas
 
@@ -86,27 +56,38 @@ not WordPress.
 - Agentic orchestrator (plan + execute)
 - GSC seasonal/YoY trend analysis
 - Bing integration (IndexNow + Bing AI trends)
-- MCP / Agent Skill integration
 - How do Ahrefs/SEMrush get domain visitor data?
-- How to build PC from scratch
 
 ---
-
-## 📝 Known Issues
-
-- Some keywords don't match page topic (e.g. `sbak-baldwadmy`)
-- Two pages share keyword: شركة عزل بولي يوريا بجدة → cannibalization case
-
----
-
-## 🏷️ Outreach
-
-- [ ] Share with Sherno
-- [ ] Ask Jeremy (fast.ai) for feedback
-- [ ] Blog post about SEO RAT
-- [ ] Test with fast.ai Quarto blog
 
 ## ✅ Shipped (Archive)
+
+### Stores
+
+#### Wuilt
+
+- [x] Connect with GSC Data correctly
+- [x] Does wuilt support schema.org ?
+  - [x] I think it doesn't suppport
+
+### Keyword Intelligence
+
+- [x] smart missing queries filter
+  - [x] use dspy signature
+  - [x] cache the answers if they are not changed
+  - [x] UI dedicated page
+
+### PageSpeed support
+
+- [x] support PageSpeed for performance and errors suggestion into the report
+- [x] store them in a database for reports
+- [x] add it into the UI
+  [x] settings for api key
+
+****
+
+- [x] Internal linking suggestions (embedding-based)
+- [x] Manual focus keyword input + automatic secondary keyword assignment (needs UI)
 
 ### Infrastructure
 
