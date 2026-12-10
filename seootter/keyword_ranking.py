@@ -14,6 +14,7 @@ import altair as alt
 import polars as pl
 from .gsc_client import get_date_range
 from .models import GSCAnalytics
+from .gsc.filters import weighted_position
 
 # %% ../nbs/15_keyword_ranking.ipynb #0e7c11c4
 def get_previous_period(start: str,  # Start date (YYYY-MM-DD)
@@ -30,7 +31,7 @@ def get_previous_period(start: str,  # Start date (YYYY-MM-DD)
 def _fetch_period_metrics(session, site_url:str, keyword:str,
                           start:str, end:str, country:str|None=None) -> tuple:
     "Fetch avg position, total clicks, total impressions for a keyword in a date range."
-    q = select(func.avg(GSCAnalytics.position),
+    q = select(weighted_position(),
                func.sum(GSCAnalytics.clicks),
                func.sum(GSCAnalytics.impressions)
               ).where(GSCAnalytics.site_url == site_url,
@@ -70,14 +71,17 @@ def get_keyword_rankings(session,  # Active database session
 # %% ../nbs/15_keyword_ranking.ipynb #19ba9bc51e180d17
 def _fetch_daily_rankings(session, site_url: str, keywords: list[str],
                           start: str, end: str, country: str | None = None) -> list[dict]:
-    "Fetch raw daily position, clicks and impressions rows for multiple keywords."
-    q = select(GSCAnalytics.date, GSCAnalytics.query, GSCAnalytics.position,
-               GSCAnalytics.clicks, GSCAnalytics.impressions
+    "Daily keyword metrics, weighted across pages/countries/devices rather than duplicate chart points."
+    q = select(GSCAnalytics.date, GSCAnalytics.query,
+               weighted_position().label("position"),
+               func.sum(GSCAnalytics.clicks).label("clicks"),
+               func.sum(GSCAnalytics.impressions).label("impressions")
                ).where(GSCAnalytics.site_url == site_url,
                        GSCAnalytics.query.in_(keywords),
-                       GSCAnalytics.date.between(start, end)
-                       ).order_by(GSCAnalytics.query, GSCAnalytics.date)
-    if country: q = q.where(GSCAnalytics.country == country)
+                       GSCAnalytics.date.between(start, end))
+    if country:
+        q = q.where(GSCAnalytics.country == country)
+    q = q.group_by(GSCAnalytics.date, GSCAnalytics.query).order_by(GSCAnalytics.query, GSCAnalytics.date)
     return [{"date": r.date, "keyword": r.query, "position": r.position,
              "clicks": r.clicks, "impressions": r.impressions}
             for r in session.exec(q)]

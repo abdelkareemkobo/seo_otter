@@ -52,6 +52,47 @@ periods
 API - Store and track history over time - Report non-indexed pages
 grouped by coverage reason
 
+## Measurement and routine updates
+
+```sh
+# Read-only JSON report; no mapper or database sync required
+seo-otter-visibility sc-domain:example.com --days 28
+seo-otter-visibility sc-domain:example.com --days 28 --dimension device
+seo-otter-visibility sc-domain:example.com --days 28 --page-url https://example.com/builder
+
+# Local daily update; failed days produce a nonzero exit status
+seo-otter-sync sc-domain:example.com --days 28
+
+seo-otter-add-tracked-keyword 1 "build calculator"
+seo-otter-list-tracked-keywords 1
+seo-otter-delete-tracked-keyword 1
+seo-otter-index-refresh 1 https://example.com/sitemap.xml
+```
+
+Visibility returns **live ungrouped property totals** for the selected inclusive window and equal-length preceding period, plus independently fetched query, page, device, country and date cohorts. `--dimension` selects one cohort; `--start-date` and `--end-date` select a custom window. Compare and dashboard site counts also use live ungrouped totals, not the smaller query-detail cache.
+
+GSC query detail excludes anonymized queries and may be API-limited. Pagination retrieves every API-exposed page, not rows Google withholds. Cached keyword/page/country tables describe query-detail cohorts, **not complete property totals**. CTR is total clicks / total impressions; position is impression-weighted, including keyword/day/week/month aggregation. JSON CTR is a fraction; CLI comparison CTR is percent.
+
+All windows end by today minus three days. `last_7_days` and `--days 7` mean exactly seven inclusive days. Calendar week/month choices are anchored to the latest finalized day to avoid inverted windows early in a calendar period; `last_months` means 30 days per requested month. Invalid or entirely unavailable custom windows fail.
+
+Sync records a successful day only after atomically storing detail, a separate ungrouped daily total and a success-ledger row. Empty successful days are complete; partial/failed days retry. Existing query rows alone are not completion evidence, so the first upgraded sync refetches requested legacy days. Existing tables and other properties are retained without destructive schema migration. `get_stored_property_totals` refuses incomplete coverage instead of silently undercounting.
+
+`SEEOOTTER_DB_URL=sqlite:///nbs/data/seo.db` is relative to the discovered project `.env`, not the calling shell directory. Unconfigured project use defaults to `nbs/data/seo.db`; installed use outside a project defaults to `~/.local/share/seootter/seo.db`. A configured missing database raises an error instead of creating a replacement. After relocating a checkout, explicitly point this variable at the existing relocated database. Credentials are unchanged and must stay out of source control.
+
+Visibility/compare use read-only Search Console queries: no indexing requests, sitemap submissions, content publication or external site mutation. Index refresh inspects existing index status and stores local history; it does not request indexing. New OAuth authorization requests use the read-only webmaster scope.
+
+### Source and packaging checks
+
+Edit `nbs/*.ipynb`, then run `nbdev_export` before packaging. Recursive discovery includes all `seootter` subpackages. The focused offline regression notebook is `nbs/28_measurement_regressions.ipynb`; it uses an in-memory database and mocked API responses. Set `SEEOOTTER_TEST_WHEEL` to an absolute wheel path to additionally exercise isolated installed CLI consumers without `PYTHONPATH`.
+
+```sh
+python -m pip wheel --no-deps --no-build-isolation . -w /tmp/seootter-wheels
+# Set SEEOOTTER_TEST_WHEEL to the actual resulting wheel filename before:
+nbdev_test --path nbs/28_measurement_regressions.ipynb
+```
+
+The optional wheel check needs Python's `venv`/`pip`; it inherits the parent environment's installed project dependencies and installs only the supplied local wheel into a temporary environment. It does not reinstall the global tool, authenticate, call GSC, or touch the configured real database.
+
 ## Roadmap
 
 - Web UI (FastHTML + HTMX)

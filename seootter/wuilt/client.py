@@ -48,6 +48,8 @@ class WuiltClient:
                     time.sleep(5)
                     return self._request(query, variables)
                 raise RuntimeError(f"Wuilt API error: {msg}")
+            if data.get("data") is None:
+                raise RuntimeError("Wuilt API returned null data")
             return data["data"]
         except httpx.HTTPError as e:
             raise ConnectionError(f"Wuilt API request failed: {e}")
@@ -91,6 +93,8 @@ class WuiltClient:
         if name is not None:
             inp["name"] = name
         result = self._request(mutation, {"input": inp})
+        if result is None or result.get("updateStore") is None:
+            raise RuntimeError("Wuilt updateStore returned null")
         return result["updateStore"]["store"]
 
     def get_products(self) -> list[dict]:
@@ -113,6 +117,8 @@ class WuiltClient:
         }
         """
         result = self._request(query, {"filter": {"storeIds": [self.store_id]}})
+        if result.get("products") is None:
+            return []
         return result["products"]["nodes"]
 
     def get_product(self, product_id: str) -> dict | None:
@@ -139,26 +145,16 @@ class WuiltClient:
         seo_description: str | None = None,
         description_html: str | None = None,
         short_description: str | None = None,
-        title: str | None = None,
-        handle: str | None = None,
     ) -> dict:
         "Update a product's SEO fields. Only non-None fields are sent."
         mutation = """
         mutation UpdateProduct($input: ProductInput!, $locale: String!) {
             updateProduct(input: $input, locale: $locale) {
-                product { id }
+                product { id title seo { title description } }
             }
         }
         """
-        inp = {"id": product_id, "storeId": self.store_id}
-        if title is not None:
-            inp["title"] = title
-        if handle is not None:
-            inp["handle"] = handle
-        inp["type"] = "SIMPLE"
-        inp["status"] = "ACTIVE"
-        inp["options"] = []
-        inp["variants"] = []
+        inp = {"id": product_id, "storeId": self.store_id, "type": "SIMPLE", "source": "MANUAL"}
         seo = {}
         if seo_title is not None:
             seo["title"] = seo_title
@@ -170,8 +166,8 @@ class WuiltClient:
             inp["descriptionHtml"] = description_html
         if short_description is not None:
             inp["shortDescription"] = short_description
-        self._request(mutation, {"input": inp, "locale": self.locale})
-        return {"id": product_id, "updated": True}
+        result = self._request(mutation, {"input": inp, "locale": self.locale})
+        return result["updateProduct"]["product"]
 
     def get_collections(self) -> list[dict]:
         "Fetch all collections with SEO fields."
@@ -189,6 +185,8 @@ class WuiltClient:
         }
         """
         result = self._request(query, {"filter": {"storeId": self.store_id}})
+        if result.get("collections") is None:
+            return []
         return result["collections"]["nodes"]
 
     def update_collection_seo(
@@ -217,6 +215,8 @@ class WuiltClient:
         if description_html is not None:
             inp["descriptionHtml"] = description_html
         result = self._request(mutation, {"input": inp, "locale": self.locale})
+        if result is None or result.get("updateCollection") is None:
+            raise RuntimeError("Wuilt updateCollection returned null")
         return result["updateCollection"]["collection"]
 
     def get_pages(self) -> list[dict]:
@@ -234,6 +234,8 @@ class WuiltClient:
         }
         """
         result = self._request(query, {"storeId": self.store_id})
+        if result.get("storePages") is None:
+            return []
         return result["storePages"]["nodes"]
 
     def get_page(self, page_id: str) -> dict | None:

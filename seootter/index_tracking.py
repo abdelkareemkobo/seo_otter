@@ -88,13 +88,17 @@ def get_not_indexed_by_reason(session: Session,  # Active database session
     return dict(grouped)
 
 # %% ../nbs/06_index_tracking.ipynb #73794973
-def fetch_sitemap_urls(sitemap_url: str  # URL of the sitemap XML
-                       ) -> list[str]:
+def fetch_sitemap_urls(sitemap_url: str,  # URL of the sitemap XML
+                       *, strict: bool = False) -> list[str]:
     "Fetch all page URLs from a sitemap XML. Returns empty list on connection error."
     try:
-        soup = BeautifulSoup(httpx.get(sitemap_url, timeout=30).text, "xml")
+        response = httpx.get(sitemap_url, timeout=30)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "xml")
         return [loc.text for loc in soup.find_all("loc")]
     except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError):
+        if strict:
+            raise
         return []
 
 
@@ -105,7 +109,9 @@ def store_all_index_status(session: Session,  # Active database session
                            sitemap_url: str  # URL of the sitemap to process
                            ) -> dict:
     "Check and store index status for all pages in a sitemap."
-    urls = fetch_sitemap_urls(sitemap_url)
+    urls = fetch_sitemap_urls(sitemap_url, strict=True)
+    if not urls:
+        raise ValueError(f"Sitemap returned no URLs: {sitemap_url}")
     results = {"successful": [], "failed": []}
     for i, url in enumerate(urls, 1):
         print(f"Checking {i}/{len(urls)}: {url}")
@@ -113,6 +119,7 @@ def store_all_index_status(session: Session,  # Active database session
             store_index_status(session, auth, site_url, url)
             results["successful"].append(url)
         except Exception as e:
+            session.rollback()
             results["failed"].append({"url": url, "error": str(e)})
         time.sleep(1)
     return results

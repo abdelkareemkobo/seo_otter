@@ -18,14 +18,11 @@ def apply_strftime(date: datetime):
     return date.strftime("%Y-%m-%d")
 def get_date_ranges_for_comparison(days: int = 30
                                    ) -> tuple[tuple[str, str], tuple[str, str]]:
-    "Return two consecutive date ranges for period comparison, accounting for 3-day GSC delay."
-    fmt = lambda d: d.strftime("%Y-%m-%d")
-    latest = datetime.now() - timedelta(days=3)
-    period_a_end = latest
-    period_a_start = latest - timedelta(days=days)
-    period_b_end = period_a_start
-    period_b_start = period_b_end - timedelta(days=days)
-    return (fmt(period_a_start), fmt(period_a_end)), (fmt(period_b_start), fmt(period_b_end))
+    "Two disjoint equally sized inclusive periods ending at the latest finalized day."
+    from seootter.gsc_client import get_date_range
+    from seootter.keyword_ranking import get_previous_period
+    recent = get_date_range("last_days", days=days)
+    return recent, get_previous_period(*recent)
 
 # %% ../../nbs/12a_insights_trends.ipynb
 def compare_periods(recent: list[dict],

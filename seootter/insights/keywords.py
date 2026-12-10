@@ -6,15 +6,16 @@ Docs: https://abdelkareemkobo.github.io/seootterinsights_keywords.html.md"""
 
 # %% auto #0
 __all__ = ['STOP_WORDS', 'filter_missing', 'query_words_in_content', 'all_missing_queries', 'FilterMissingQueries',
-           'filter_missing_queries', 'find_green_keywords']
+           'filter_missing_queries', 'find_green_keywords', 'FilterUnrelatedKeywords', 'detect_unrelated_queries',
+           'detect_and_store_ignored_keywords']
 
-# %% ../../nbs/12c_insights_keywords.ipynb #3cbe85c7
+# %% ../../nbs/12c_insights_keywords.ipynb #73ca24b9
 from sqlmodel import Session
 from ..gsc.queries import get_top_queries
 from .trends import detect_query_trends
 
 
-# %% ../../nbs/12c_insights_keywords.ipynb #18c68769
+# %% ../../nbs/12c_insights_keywords.ipynb #094ba566
 STOP_WORDS = {
     "a",
     "an",
@@ -50,7 +51,7 @@ def query_words_in_content(query: str,
     return all(w in content.lower() for w in words)
 
 
-# %% ../../nbs/12c_insights_keywords.ipynb #98d672b0
+# %% ../../nbs/12c_insights_keywords.ipynb #aa36a4b2
 from logging import Filter
 import dspy
 
@@ -97,7 +98,7 @@ def filter_missing_queries(
 
 
 
-# %% ../../nbs/12c_insights_keywords.ipynb #bbb9cb91
+# %% ../../nbs/12c_insights_keywords.ipynb #a9a2dc8e
 def find_green_keywords(
     session: Session,
     site_url: str,
@@ -114,4 +115,85 @@ def find_green_keywords(
         t for t in trends if t["trend"] == "rising" and t["prev_impressions"] <= 5
     ]
     return all_missing_queries(rising, content)
+
+
+# %% ../../nbs/12c_insights_keywords.ipynb #471da4db
+from ..dspy_infer import configure_lm
+from ..models import IgnoredKeyword
+
+
+
+class FilterUnrelatedKeywords(dspy.Signature):
+    """You are an SEO expert. Given a page's title, URL, its full content, its target SEO metadata, and its GSC search queries, identify which queries are unrelated or noise (brand-only, navigation, generic, or off-topic). Queries that match the page's focus keyword, secondary keywords, target goal, or are clearly supported by the page content should be considered relevant."""
+
+    page_title: str = dspy.InputField(desc="Title of the page")
+    page_url: str = dspy.InputField(desc="URL of the page")
+    focus_keyword: str = dspy.InputField(desc="Primary keyword this page aims to rank for")
+    secondary_keywords: str = dspy.InputField(desc="Comma-separated secondary/supporting keywords")
+    target_goal: str = dspy.InputField(desc="Who the target reader is and what action they should take")
+    content_snippet: str = dspy.InputField(desc="First 2000 chars of the page content so you can verify if each query is covered")
+    queries: str = dspy.InputField(
+        desc="Comma-separated GSC search queries for this page"
+    )
+    unrelated_queries: str = dspy.OutputField(
+        desc="Comma-separated queries that should be ignored (unrelated, noise, brand-only, navigation)"
+    )
+    reasoning: str = dspy.OutputField(desc="Brief explanation of why each was flagged")
+
+
+def detect_unrelated_queries(
+    page_title: str,
+    page_url: str,
+    queries: list[str],
+    focus_keyword: str = "",
+    secondary_keywords: str = "",
+    target_goal: str = "",
+    content: str = "",
+) -> list[str]:
+    "Use DSPy to detect unrelated keywords without storing. Returns list of flagged queries."
+    configure_lm()
+    predictor = dspy.Predict(FilterUnrelatedKeywords)
+    result = predictor(
+        page_title=page_title,
+        page_url=page_url,
+        focus_keyword=focus_keyword,
+        secondary_keywords=secondary_keywords,
+        target_goal=target_goal,
+        content_snippet=content[:2000],
+        queries=", ".join(queries),
+    )
+    return [q.strip() for q in result.unrelated_queries.split(",") if q.strip()]
+
+
+def detect_and_store_ignored_keywords(
+    session: Session,
+    website_id: int,
+    page_title: str,
+    page_url: str,
+    queries: list[str],
+    focus_keyword: str = "",
+    secondary_keywords: str = "",
+    target_goal: str = "",
+    content: str = "",
+    reason: str = "ai_detected",
+) -> list[str]:
+    "Use DSPy to detect unrelated keywords and store them in IgnoredKeyword table. Returns ignored keywords."
+    ignored = detect_unrelated_queries(
+        page_title, page_url, queries,
+        focus_keyword=focus_keyword,
+        secondary_keywords=secondary_keywords,
+        target_goal=target_goal,
+        content=content,
+    )
+    for kw in ignored:
+        session.add(
+            IgnoredKeyword(
+                website_id=website_id,
+                url=page_url,
+                keyword=kw,
+                reason=reason,
+            )
+        )
+    session.commit()
+    return ignored
 

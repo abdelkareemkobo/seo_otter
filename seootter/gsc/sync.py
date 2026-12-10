@@ -9,10 +9,11 @@ __all__ = ['store_single_date', 'store_date_range', 'iter_dates', 'get_missing_d
 
 # %% ../../nbs/05c_gsc_sync.ipynb #imports
 from sqlmodel import Session, select
-from ..models import GSCAnalytics
+from ..models import GSCAnalytics, GSCPropertyTotal, GSCSyncDay
 from datetime import datetime, timedelta
 from .filters import store_gsc_data
-from ..gsc_client import GSCAuth, fetch_gsc_data, get_date_range
+from ..gsc_client import GSCAuth, fetch_gsc_data, fetch_property_totals, get_date_range
+from sqlalchemy import delete
 import time
 
 # %% ../../nbs/05c_gsc_sync.ipynb #store_single_date
@@ -21,9 +22,20 @@ def store_single_date(session: Session,  # Active database session
                       site_url: str,  # GSC property URL
                       date: str  # Date to fetch and store (YYYY-MM-DD)
                       ) -> int:
-    "Fetch and store GSC data for a single date. Returns number of records stored."
+    "Atomically replace a finalized day's detail, totals and success ledger, including empty days."
     rows = fetch_gsc_data(auth, site_url, date, date)
-    store_gsc_data(session, site_url, date, rows)
+    totals = fetch_property_totals(auth, site_url, date, date)
+    try:
+        session.exec(delete(GSCAnalytics).where(GSCAnalytics.site_url == site_url, GSCAnalytics.date == date))
+        store_gsc_data(session, site_url, date, rows, commit=False)
+        session.merge(GSCPropertyTotal(site_url=site_url, date=date, clicks=totals["clicks"],
+                                       impressions=totals["impressions"], ctr=totals["avg_ctr"],
+                                       position=totals["avg_position"]))
+        session.merge(GSCSyncDay(site_url=site_url, date=date, detail_rows=len(rows)))
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
     return len(rows)
 
 # %% ../../nbs/05c_gsc_sync.ipynb #sync_dates
@@ -41,6 +53,7 @@ def _sync_dates(session: Session,  # Active database session
             results["total_records"] += count
             print(f"Synced {date}: {count} records")
         except Exception as e:
+            session.rollback()
             results["failed"].append({"date": date, "error": str(e)})
             print(f"Failed {date}: {e}")
         time.sleep(1)
@@ -58,6 +71,8 @@ def iter_dates(start_date: str,  # Start date (YYYY-MM-DD)
     "Generate all dates between start and end inclusive."
     start_d = datetime.strptime(start_date, "%Y-%m-%d").date()
     end_d = datetime.strptime(end_date, "%Y-%m-%d").date()
+    if start_d > end_d:
+        raise ValueError("start_date must not exceed end_date")
     return [(start_d + timedelta(days=i)).strftime("%Y-%m-%d")
             for i in range((end_d - start_d).days + 1)]
 
@@ -67,9 +82,11 @@ def get_missing_dates(session: Session,  # Active database session
                       start_date: str,  # Start date (YYYY-MM-DD)
                       end_date: str  # End date (YYYY-MM-DD)
                       ) -> list[str]:
-    "Return dates in range that have no stored GSC data."
+    "Return days without a successful detail+totals sync; legacy rows and failed attempts retry."
+    start_date, end_date = get_date_range("custom", start_date=start_date, end_date=end_date)
     stored = set(session.exec(
-        select(GSCAnalytics.date).where(GSCAnalytics.site_url == site_url).distinct()
+        select(GSCSyncDay.date).where(GSCSyncDay.site_url == site_url,
+                                     GSCSyncDay.date.between(start_date, end_date))
     ).all())
     return sorted(set(iter_dates(start_date, end_date)) - stored)
 
@@ -83,9 +100,6 @@ def daily_sync(session: Session,  # Active database session
                auth: GSCAuth,  # Authenticated GSCAuth instance
                sites: list[str]  # List of GSC property URLs to sync
                ) -> dict:
-    "Sync missing GSC data for all sites up to today."
-    _, end = get_date_range("today")
-    return {site: sync_missing_dates(session, auth, site,
-                                     min(get_missing_dates(session, site, "2020-01-01", end), default=end),
-                                     end)
-            for site in sites}
+    "Sync each site's last 16 months of finalized data (GSC retention), retrying missing days."
+    start, end = get_date_range("last_months", months=16)
+    return {site: sync_missing_dates(session, auth, site, start, end) for site in sites}

@@ -12,7 +12,8 @@ __all__ = ['CONFIG_DIR', 'seo_otter_sync', 'load_mapper', 'seo_otter_report', 's
            'seo_otter_crawl_errors', 'seo_otter_index_refresh', 'print_trend', 'aggregate_by_period', 'seo_otter_trend',
            'seo_otter_add_website', 'seo_otter_list_websites', 'seo_otter_delete_website', 'print_comparison',
            'seo_otter_compare', 'print_country_breakdown', 'seo_otter_country_breakdown', 'print_schema_check',
-           'seo_otter_schema_check', 'print_faq', 'seo_otter_faq']
+           'seo_otter_schema_check', 'print_faq', 'seo_otter_faq', 'seo_otter_add_tracked_keyword',
+           'seo_otter_list_tracked_keywords', 'seo_otter_delete_tracked_keyword', 'seo_otter_visibility']
 
 # %% ../nbs/16_cli.ipynb #initial_id
 from fastcore.script import call_parse
@@ -56,7 +57,9 @@ def seo_otter_sync(
     with get_session() as session:
         start_date, end_date = get_date_range("last_days", days=days)
         results = sync_missing_dates(session, auth, site_url, start_date, end_date)
-    print(f"✅ Synced {len(results['successful'])} days, {results['total_records']} records")
+    print(f"Synced {len(results['successful'])} days, {results['total_records']} detail rows; {len(results['failed'])} failed days")
+    if results["failed"]:
+        raise SystemExit(1)
 
 
 
@@ -93,7 +96,7 @@ def seo_otter_report(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
 
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
 
@@ -101,7 +104,7 @@ def seo_otter_report(
             url_file_mapping = load_mapper(domain)
         except FileNotFoundError as e:
             print(e)
-            return
+            raise SystemExit(1)
 
         sync_articles_to_db(session, website_id, url_file_mapping)
 
@@ -131,23 +134,23 @@ def seo_otter_audit(
     "Audit a single page for SEO issues"
     if not url and not file_path:
         print("Provider either --url or --file-path")
-        return
+        raise SystemExit(1)
     with get_session() as session:
         website = session.get(Website, website_id)
         if not website:
             print(f"Website {website_id}  not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         if not file_path:
             try:
                 mapping = load_mapper(domain)
             except FileNotFoundError as e:
                 print(e)
-                return
+                raise SystemExit(1)
             file_path = mapping.get(url)
             if not file_path:
                 print(f"No file found for URL: {url}")
-                return
+                raise SystemExit(1)
     is_quarto = website.site_type == "quarto"
     article = Article(website_id=website_id, file_path=file_path, url=url)
     report = analyze_article(article, domain, is_quarto, title_is_h1=is_quarto)
@@ -188,7 +191,7 @@ def seo_otter_rank(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
 
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
@@ -202,7 +205,7 @@ def seo_otter_rank(
 # %% ../nbs/16_cli.ipynb #39b1540c068c8799
 def print_top_pages(rows: list[dict], country: str | None = None) -> None:
     "Print top pages as a rich table."
-    table = Table(title="Top Pages")
+    table = Table(title="Top Pages — cached query detail, not property totals")
     table.add_column("Page", style="cyan")
     table.add_column("Clicks", justify="right")
     table.add_column("Impressions", justify="right")
@@ -236,7 +239,7 @@ def seo_otter_top_pages(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         start, end = get_date_range(range_type=range_type)
@@ -282,7 +285,7 @@ def seo_otter_wins(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         start, end = get_date_range(range_type=range_type)
@@ -336,7 +339,7 @@ def seo_otter_canob(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
 
         if keyword:
             result = analyze_keyword_cannibalization(session, website_id, keyword)
@@ -405,7 +408,7 @@ def seo_otter_index_check(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         auth = GSCAuth()
@@ -424,12 +427,15 @@ def seo_otter_index_report(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         if sitemap_url:
             auth = GSCAuth()
-            store_all_index_status(session, auth, site_url, sitemap_url)
+            refreshed = store_all_index_status(session, auth, site_url, sitemap_url)
+            if refreshed["failed"]:
+                rprint(f"Index inspection failed for {len(refreshed['failed'])} URLs")
+                raise SystemExit(1)
         grouped = get_not_indexed_by_reason(session, site_url)
         all_pages = get_index_status(session, site_url)
     print_index_report(all_pages, grouped)
@@ -444,7 +450,7 @@ def seo_otter_crawl_errors(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         pages = get_not_indexed_pages(session, site_url)
@@ -461,7 +467,7 @@ def seo_otter_index_refresh(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         auth = GSCAuth()
@@ -469,6 +475,7 @@ def seo_otter_index_refresh(
     rprint(f"[green]✅ {len(results['successful'])} pages refreshed[/green]")
     if results["failed"]:
         rprint(f"[red]❌ {len(results['failed'])} failed[/red]")
+        raise SystemExit(1)
 
 
 # %% ../nbs/16_cli.ipynb #4c1dbd5cac674143
@@ -485,7 +492,7 @@ def print_trend(keyword: str, rows: list[dict]) -> None:
     table.add_column("Clicks", justify="right")
     table.add_column("Impressions", justify="right")
     for r in rows:
-        table.add_row(str(r["date"]), f"{r['position']:.1f}", str(r["clicks"]), str(r["impressions"]))
+        table.add_row(str(r["date"]), f"{r['position']:.1f}" if r["position"] is not None else "-", str(r["clicks"]), str(r["impressions"]))
     rprint(table)
 
 
@@ -493,15 +500,16 @@ def aggregate_by_period(rows: list[dict], range_type: str, months: int = 3) -> l
     "Aggregate daily rows by week or month depending on range."
     from collections import defaultdict
 
-    if range_type in ("last_7_days", "last_days", "today"):
-        return rows  # daily
+    daily = range_type in ("last_7_days", "last_days", "today")
 
     use_monthly = range_type == "entire_history" or (range_type == "last_months" and months > 3)
 
     groups = defaultdict(list)
     for r in rows:
         date = r["date"] if isinstance(r["date"], str) else str(r["date"])
-        if use_monthly:
+        if daily:
+            key = date
+        elif use_monthly:
             key = date[:7]  # YYYY-MM
         else:
             key = f"{date[:4]}-W{datetime.strptime(date, '%Y-%m-%d').strftime('%W')}"
@@ -509,7 +517,8 @@ def aggregate_by_period(rows: list[dict], range_type: str, months: int = 3) -> l
         groups[key].append(r)
 
     return [{"date": period,
-             "position": sum(i["position"] for i in items) / len(items),
+             "position": (sum((i["position"] or 0) * i["impressions"] for i in items) /
+                          sum(i["impressions"] for i in items)) if sum(i["impressions"] for i in items) else None,
              "clicks": sum(i["clicks"] for i in items),
              "impressions": sum(i["impressions"] for i in items)}
             for period, items in sorted(groups.items())]
@@ -529,7 +538,7 @@ def seo_otter_trend(
         website = session.get(Website, website_id)
         if not website:
             print(f"❌ Website {website_id} not found")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         rows = get_keyword_rankings_daily(session, site_url, [keyword],
@@ -564,6 +573,7 @@ def seo_otter_add_website(
         rprint(f"[green]✅ Website {action}:[/green] {website.name} (ID: {website.id})")
     except ValueError as e:
         rprint(f"[red]❌ Error: {e}[/red]")
+        raise SystemExit(1)
 
 # %% ../nbs/16_cli.ipynb #843e84ba802a8a09
 @call_parse
@@ -583,13 +593,14 @@ def seo_otter_delete_website(
         website = session.get(Website, website_id)
         if not website:
             rprint(f"[red]❌ Website {website_id} not found[/red]")
-            return
+            raise SystemExit(1)
 
         try:
             delete_website(session, website_id)
             rprint(f"[green]✅ Deleted:[/green] {website.name} (ID: {website_id})")
         except Exception as e:
             rprint(f"[red]❌ Error: {e}[/red]")
+            raise SystemExit(1)
 
 # %% ../nbs/16_cli.ipynb #36686d756f5ee938
 def print_comparison(result: dict) -> None:
@@ -638,7 +649,7 @@ def seo_otter_compare(
         website = session.get(Website, website_id)
         if not website:
             rprint(f"[red]❌ Website {website_id} not found[/red]")
-            return
+            raise SystemExit(1)
 
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
@@ -654,7 +665,7 @@ def print_country_breakdown(rows: list[dict]) -> None:
         rprint("[yellow]No country data found[/yellow]")
         return
 
-    table = Table(title="🌍 Traffic by Country")
+    table = Table(title="Traffic by Country — cached query detail")
     table.add_column("Country", style="cyan")
     table.add_column("Clicks", justify="right")
     table.add_column("Impressions", justify="right")
@@ -674,7 +685,7 @@ def print_country_breakdown(rows: list[dict]) -> None:
         )
 
     rprint(table)
-    rprint(f"\n[dim]Total: {total_clicks:,} clicks across {len(rows)} countries[/dim]")
+    rprint(f"\n[dim]Displayed cohort: {total_clicks:,} clicks across {len(rows)} countries; shares use displayed detail, not property totals.[/dim]")
 
 
 @call_parse
@@ -691,14 +702,14 @@ def seo_otter_country_breakdown(
         website = session.get(Website, website_id)
         if not website:
             rprint(f"[red]❌ Website {website_id} not found[/red]")
-            return
+            raise SystemExit(1)
 
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
 
         # Determine date range
         if start_date and end_date:
-            start, end = start_date, end_date
+            start, end = get_date_range("custom", start_date=start_date, end_date=end_date)
         else:
             start, end = get_date_range(range_type=range_type)
 
@@ -761,7 +772,7 @@ def seo_otter_faq(
         website = session.get(Website, website_id)
         if not website:
             rprint(f"[red]❌ Website {website_id} not found[/red]")
-            return
+            raise SystemExit(1)
         domain = website.url.removeprefix("https://").removeprefix("http://").rstrip("/")
         site_url = f"sc-domain:{domain}"
         start, end = get_date_range(range_type=range_type)
@@ -770,5 +781,76 @@ def seo_otter_faq(
         faqs = extract_faq_queries(rows)
 
     print_faq(rows, faqs)
+
+
+@call_parse
+def seo_otter_add_tracked_keyword(website_id: int, keyword: str):
+    "Track a keyword for an existing website; never silently creates an orphan."
+    from seootter.models import add_tracked_keyword, get_tracked_keywords
+    keyword = keyword.strip()
+    if not keyword:
+        raise ValueError("keyword must not be empty")
+    with get_session() as session:
+        if not session.get(Website, website_id):
+            raise ValueError(f"Website {website_id} not found")
+        existing = next((k for k in get_tracked_keywords(session, website_id)
+                         if k.keyword.casefold() == keyword.casefold()), None)
+        record = existing or add_tracked_keyword(session, website_id, keyword)
+        print(f"{record.id}\t{record.keyword}")
+
+
+@call_parse
+def seo_otter_list_tracked_keywords(website_id: int):
+    "List tracked keyword IDs and text for a website."
+    from seootter.models import get_tracked_keywords
+    with get_session() as session:
+        if not session.get(Website, website_id):
+            raise ValueError(f"Website {website_id} not found")
+        for record in get_tracked_keywords(session, website_id):
+            print(f"{record.id}\t{record.keyword}")
+
+
+@call_parse
+def seo_otter_delete_tracked_keyword(keyword_id: int):
+    "Delete one tracked keyword by its ID; missing IDs are errors."
+    from seootter.models import TrackedKeyword, delete_tracked_keyword
+    with get_session() as session:
+        record = session.get(TrackedKeyword, keyword_id)
+        if record is None:
+            raise ValueError(f"Tracked keyword {keyword_id} not found")
+        delete_tracked_keyword(session, keyword_id)
+    print(f"Deleted tracked keyword {keyword_id}")
+
+
+@call_parse
+def seo_otter_visibility(site_url: str, days: int = 28, dimension: str = "all",
+                         start_date: str = "", end_date: str = "", page_url: str = "",
+                         token: str = "./token.pickle"):
+    "Read-only JSON visibility report: true totals, equal preceding period and query/page/device/date cohorts."
+    import json
+    from seootter.gsc_client import fetch_gsc_data, fetch_property_totals
+    from seootter.keyword_ranking import get_previous_period
+    if bool(start_date) != bool(end_date):
+        raise ValueError("Provide both start_date and end_date")
+    if dimension not in ("all", "query", "page", "device", "country", "date"):
+        raise ValueError("dimension must be all, query, page, device, country or date")
+    start, end = (get_date_range("custom", start_date=start_date, end_date=end_date)
+                  if start_date else get_date_range("last_days", days=days))
+    prev_start, prev_end = get_previous_period(start, end)
+    auth = GSCAuth(token_file=token)
+    current = fetch_property_totals(auth, site_url, start, end, page_url or None)
+    previous = fetch_property_totals(auth, site_url, prev_start, prev_end, page_url or None)
+    dimensions = ["query", "page", "device", "country", "date"] if dimension == "all" else [dimension]
+    cohorts = {dim: fetch_gsc_data(auth, site_url, start, end, dimensions=[dim], page_url=page_url or None)
+               for dim in dimensions}
+    result = {"site_url": site_url, "page_url": page_url or None,
+              "current": {"start": start, "end": end, **current},
+              "previous": {"start": prev_start, "end": prev_end, **previous},
+              "cohorts": cohorts,
+              "notes": ["CTR is a fraction; position is impression-weighted.",
+                        "Query detail excludes anonymized queries and may be API-limited; never sum it as property totals.",
+                        "Each cohort is fetched independently; page grouping can differ from property aggregation.",
+                        "No indexing requests, sitemap submissions, content changes or sync writes are performed."]}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

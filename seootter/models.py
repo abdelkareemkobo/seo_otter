@@ -7,13 +7,14 @@ Docs: https://abdelkareemkobo.github.io/seoottermodels.html.md"""
 # %% auto #0
 __all__ = ['get_all_websites', 'delete_website', 'get_tracked_keywords', 'add_tracked_keyword', 'delete_tracked_keyword',
            'get_url_mapping', 'sync_url_mapping', 'add_or_update_website', 'print_websites', 'get_all_wuilt_stores',
-           'add_or_update_wuilt_store', 'delete_wuilt_store', 'get_wuilt_products', 'upsert_wuilt_product', 'WuiltPage',
-           'print_wuilt_stores', 'print_wuilt_products', 'get_wuilt_pages', 'upsert_wuilt_page', 'print_wuilt_pages']
+           'add_or_update_wuilt_store', 'migrate_wuiltstore_schema', 'delete_wuilt_store', 'get_wuilt_products',
+           'upsert_wuilt_product', 'WuiltPage', 'print_wuilt_stores', 'print_wuilt_products', 'get_wuilt_pages',
+           'upsert_wuilt_page', 'print_wuilt_pages', 'IgnoredKeyword', 'PageSpeedResult']
 
 # %% ../nbs/01_models.ipynb #8af54b8e
 from sqlmodel import Field, SQLModel, UniqueConstraint, Session, select, Column
 from sqlalchemy import JSON
-from datetime import datetime
+from datetime import datetime, timezone
 from .sqlite_db import get_session
 import re
 from pydantic import field_validator
@@ -28,14 +29,14 @@ class Website(SQLModel, table=True):
     name: str  # Display name of the website
     desc: str | None = None  # Optional description
     lang: str = "en"  # Language code (e.g. 'en', 'ar')
-    created_at: datetime = Field(default_factory=datetime.now)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     site_type: str
     content_dir: str = ""
 
     @field_validator("url")
     @classmethod
     def validate_url(cls, v: str) -> str:
-        from urllip.parse import urlparse
+        from urllib.parse import urlparse
 
         parsed = urlparse(v)
         if not all([parsed.scheme, parsed.netloc]):
@@ -80,7 +81,7 @@ class TrackedKeyword(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     website_id: int = Field(foreign_key="website.id")
     keyword: str
-    added_at: datetime = Field(default_factory=datetime.now)
+    added_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 # %% ../nbs/01_models.ipynb #url_mapping_model
@@ -91,7 +92,7 @@ class URLMapping(SQLModel, table=True):
     website_id: int = Field(foreign_key="website.id")
     url: str
     file_path: str = ""
-    synced_at: datetime = Field(default_factory=datetime.now)
+    synced_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 # %% ../nbs/01_models.ipynb #tracked_keyword_funcs
@@ -217,7 +218,27 @@ class GSCAnalytics(SQLModel, table=True):
     impressions: int = 0
     ctr: float = 0.0
     position: float = 0.0
-    created_at: datetime = Field(default_factory=datetime.now)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class GSCPropertyTotal(SQLModel, table=True):
+    "Ungrouped property totals, stored separately from incomplete query-detail rows."
+    __table_args__ = {"extend_existing": True}
+    site_url: str = Field(primary_key=True)
+    date: str = Field(primary_key=True)
+    clicks: int = 0
+    impressions: int = 0
+    ctr: float = 0.0
+    position: float = 0.0
+
+
+class GSCSyncDay(SQLModel, table=True):
+    "Successful atomic detail+totals sync, including zero-row days; legacy rows are not proof."
+    __table_args__ = {"extend_existing": True}
+    site_url: str = Field(primary_key=True)
+    date: str = Field(primary_key=True)
+    detail_rows: int = 0
+    completed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 
@@ -233,7 +254,7 @@ class IndexStatus(SQLModel, table=True):
     last_crawl_time: str | None = None  # Last time Google crawled the page
     indexing_state: str | None = None  # Whether the page is indexed
     robots_txt_state: str | None = None  # Robots.txt blocking status
-    checked_at: datetime = Field(default_factory=datetime.now)
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 
@@ -247,8 +268,10 @@ class WuiltStore(SQLModel, table=True):
     api_key: str  # Wuilt GraphQL API key
     locale: str = "ar"  # Store locale ("ar", "en")
     store_domain: str = ""  # Storefront domain (for GSC correlation)
+    llm_model: str = ""  # LiteLLM model name
+    llm_api_base: str = ""  # Custom API base URL
     website_id: int | None = Field(default=None, foreign_key="website.id")  # Optional link to Website
-    created_at: datetime = Field(default_factory=datetime.now)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class WuiltProduct(SQLModel, table=True):
@@ -267,11 +290,12 @@ class WuiltProduct(SQLModel, table=True):
     image_urls: str | None = Field(default=None, sa_column=Column(JSON))  # list[str]
     images_alt: str | None = Field(default=None, sa_column=Column(JSON))  # list[str]
     raw_data: str | None = Field(default=None, sa_column=Column(JSON))  # full GraphQL snapshot
-    synced_at: datetime = Field(default_factory=datetime.now)
+    synced_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_optimized_at: datetime | None = None
     optimized_seo_title: str | None = None
     optimized_seo_description: str | None = None
     optimized_description_html: str | None = None
+    optimized_short_description: str | None = None
 
 
 # %% ../nbs/01_models.ipynb #wuilt_store_funcs
@@ -287,6 +311,8 @@ def add_or_update_wuilt_store(
     api_key: str,
     locale: str = "ar",
     store_domain: str = "",
+    llm_model: str = "",
+    llm_api_base: str = "",
     website_id: int | None = None,
     store_pk: int | None = None,
 ) -> WuiltStore:
@@ -302,16 +328,33 @@ def add_or_update_wuilt_store(
         store.api_key = api_key
         store.locale = locale
         store.store_domain = store_domain
+        store.llm_model = llm_model
+        store.llm_api_base = llm_api_base
         store.website_id = website_id
     else:
         store = WuiltStore(
             store_id=store_id, name=name, api_key=api_key,
             locale=locale, store_domain=store_domain, website_id=website_id,
+            llm_model=llm_model, llm_api_base=llm_api_base,
         )
         session.add(store)
     session.commit()
     session.refresh(store)
     return store
+
+
+def migrate_wuiltstore_schema(db_url: str | None = None):
+    from sqlalchemy import inspect, text
+    from .sqlite_db import get_session
+    with get_session(db_url) as session:
+        inspector = inspect(session.bind)
+        columns = [c["name"] for c in inspector.get_columns("wuiltstore")]
+        with session.bind.connect() as conn:
+            if "llm_model" not in columns:
+                conn.execute(text("ALTER TABLE wuiltstore ADD COLUMN llm_model TEXT DEFAULT ''"))
+            if "llm_api_base" not in columns:
+                conn.execute(text("ALTER TABLE wuiltstore ADD COLUMN llm_api_base TEXT DEFAULT ''"))
+            conn.commit()
 
 
 def delete_wuilt_store(session: Session, store_pk: int) -> None:
@@ -394,7 +437,7 @@ class WuiltPage(SQLModel, table=True):
     seo_title: str | None = None
     seo_description: str | None = None
     raw_data: str | None = Field(default=None, sa_column=Column(JSON))
-    synced_at: datetime = Field(default_factory=datetime.now)
+    synced_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_optimized_at: datetime | None = None
     optimized_seo_title: str | None = None
     optimized_seo_description: str | None = None
@@ -515,4 +558,34 @@ def print_wuilt_pages(pages: list[WuiltPage]) -> None:
             opt,
         )
     rprint(table)
+
+
+# %% ../nbs/01_models.ipynb #4d0964be
+class IgnoredKeyword(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    website_id: int = Field(foreign_key="website.id")
+    url: str | None = Field(default=None, index=True)
+    keyword: str = Field(index=True)
+    reason: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+# %% ../nbs/01_models.ipynb #3b3ab169
+class PageSpeedResult(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    website_id: int = Field(foreign_key="website.id")
+    url: str = Field(index=True)
+    strategy: str = Field(default="mobile")  # 'mobile' or 'desktop'
+    performance_score: int | None = None
+    accessibility_score: int | None = None
+    best_practices_score: int | None = None
+    seo_score: int | None = None
+    fcp_ms: int | None = None  # First Contentful Paint
+    lcp_ms: int | None = None  # Largest Contentful Paint
+    tbt_ms: int | None = None  # Total Blocking Time
+    cumulative_layout_shift: float | None = None
+
+    si_ms: int | None = None  # Speed Index
+    raw_data: dict | None = Field(default=None, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

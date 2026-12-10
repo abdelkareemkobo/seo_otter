@@ -39,6 +39,8 @@ dependencies = [
     "llama-cpp-python>=0.3.23",
     "ipywidgets>=8.1.8",
     "botocore>=1.43.17",
+    "model2vec>=0.8.2",
+    "vicinity>=0.4.4",
 ]
 
 [project.urls]
@@ -58,6 +60,7 @@ seo-otter-wins = "seootter.cli:seo_otter_wins"
 seo-otter-canob = "seootter.cli:seo_otter_canob"
 seo-otter-index-check = "seootter.cli:seo_otter_index_check"
 seo-otter-index-report = "seootter.cli:seo_otter_index_report"
+seo-otter-index-refresh = "seootter.cli:seo_otter_index_refresh"
 seo-otter-crawl-errors = "seootter.cli:seo_otter_crawl_errors"
 seo-otter-add-website = "seootter.cli:seo_otter_add_website"
 seo-otter-list-websites = "seootter.cli:seo_otter_list_websites"
@@ -69,6 +72,7 @@ seo-otter-faq = "seootter.cli:seo_otter_faq"
 seo-otter-add-tracked-keyword = "seootter.cli:seo_otter_add_tracked_keyword"
 seo-otter-list-tracked-keywords = "seootter.cli:seo_otter_list_tracked_keywords"
 seo-otter-delete-tracked-keyword = "seootter.cli:seo_otter_delete_tracked_keyword"
+seo-otter-visibility = "seootter.cli:seo_otter_visibility"
 
 [project.entry-points.nbdev]
 seootter = "seootter._modidx:d"
@@ -77,7 +81,7 @@ seootter = "seootter._modidx:d"
 version = { attr = "seootter.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["seootter"]
+include = ["seootter", "seootter.*"]
 
 [tool.nbdev]
 repo = "seootter"

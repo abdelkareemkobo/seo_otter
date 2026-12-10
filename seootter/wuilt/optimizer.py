@@ -15,15 +15,36 @@ from ..dspy_infer import configure_lm
 
 # %% ../../nbs/23_wuilt_optimizer.ipynb #signature
 class GenerateProductSEO(dspy.Signature):
-    """You are an e-commerce SEO expert. Generate optimized SEO fields for a product based on its current content."""
+    """You are an e-commerce SEO expert. Generate optimized SEO fields for a product.
+    Use the GSC data (top queries, impressions, position) to understand what users are actually
+    searching for, prioritize high-impression keywords, and align content with user intent."""
+
     title: str = dspy.InputField(desc="Current product title")
     description_html: str = dspy.InputField(desc="Current product description HTML")
     short_description: str = dspy.InputField(desc="Current short product description")
     language: str = dspy.InputField(desc="Language code e.g. 'en', 'ar'")
-    seo_title: str = dspy.OutputField(desc="Optimized SEO title (50-60 characters, include focus keyword, brand name at end)")
-    seo_description: str = dspy.OutputField(desc="Optimized meta description (150-160 characters, compelling with CTA, include keyword)")
-    optimized_description_html: str = dspy.OutputField(desc="Improved product description HTML — benefit-driven, scannable, rich formatting, include keywords naturally")
-    optimized_short_description: str = dspy.OutputField(desc="Concise value proposition (2-3 sentences, highlight unique benefit)")
+    top_queries: str = dspy.InputField(
+        desc="Comma-separated list of real search queries from GSC that led to this page"
+    )
+    total_impressions: int = dspy.InputField(desc="Total GSC impressions for this page")
+    avg_position: float = dspy.InputField(
+        desc="Average search position in GSC (lower is better)"
+    )
+    avg_ctr: float = dspy.InputField(desc="Average click-through rate from GSC")
+
+    seo_title: str = dspy.OutputField(
+        desc="Optimized SEO title (50-60 characters, include focus keyword, brand name at end)"
+    )
+    seo_description: str = dspy.OutputField(
+        desc="Optimized meta description (150-160 characters, compelling with CTA, include keyword)"
+    )
+    optimized_description_html: str = dspy.OutputField(
+        desc="Improved product description HTML — benefit-driven, scannable, rich formatting, include keywords naturally"
+    )
+    optimized_short_description: str = dspy.OutputField(
+        desc="Concise value proposition (2-3 sentences, highlight unique benefit)"
+    )
+
 
 # %% ../../nbs/23_wuilt_optimizer.ipynb #store-seo-sig
 class GenerateStoreSEO(dspy.Signature):
@@ -59,17 +80,23 @@ def optimize_product(
     description_html: str = "",
     short_description: str = "",
     language: str = "en",
+    top_queries: list[str] | None = None,
+    total_impressions: int = 0,
+    avg_position: float = 0.0,
+    avg_ctr: float = 0.0,
 ) -> dict:
-    "Generate optimized SEO fields for a single product using DSPy."
+    "Generate optimized SEO fields for a single product using DSPy, enriched with GSC data."
     configure_lm()
     predictor = dspy.Predict(GenerateProductSEO)
-    truncated_desc = description_html[:2000]
-    truncated_short = short_description[:500]
     result = predictor(
         title=product_title[:200],
-        description_html=truncated_desc,
-        short_description=truncated_short,
+        description_html=description_html[:2000],
+        short_description=short_description[:500],
         language=language,
+        top_queries=", ".join(top_queries or []),
+        total_impressions=total_impressions,
+        avg_position=avg_position,
+        avg_ctr=avg_ctr,
     )
     return {
         "seo_title": result.seo_title,
@@ -77,6 +104,7 @@ def optimize_product(
         "optimized_description_html": result.optimized_description_html,
         "optimized_short_description": result.optimized_short_description,
     }
+
 
 # %% ../../nbs/23_wuilt_optimizer.ipynb #push-fn
 def optimize_and_push(
@@ -86,6 +114,10 @@ def optimize_and_push(
     description_html: str = "",
     short_description: str = "",
     language: str = "en",
+    top_queries: list[str] | None = None,
+    total_impressions: int = 0,
+    avg_position: float = 0.0,
+    avg_ctr: float = 0.0,
 ) -> dict:
     "Generate optimized SEO for a product and push it back to Wuilt."
     optimized = optimize_product(
@@ -93,6 +125,10 @@ def optimize_and_push(
         description_html=description_html,
         short_description=short_description,
         language=language,
+        top_queries=top_queries,
+        total_impressions=total_impressions,
+        avg_position=avg_position,
+        avg_ctr=avg_ctr,
     )
     result = client.update_product_seo(
         product_id=product_id,
@@ -110,13 +146,27 @@ def optimize_and_push(
 def batch_optimize_products(
     api_key: str,
     store_id: str,
+    site_url: str,  # GSC property e.g. 'sc-domain:redfit.store'
+    start_date: str,  # GSC date range start (YYYY-MM-DD)
+    end_date: str,  # GSC date range end (YYYY-MM-DD)
     locale: str = "ar",
     product_ids: list[str] | None = None,
+    db_url: str | None = None,
 ) -> list[dict]:
-    "Optimize SEO for all (or specified) products in a store and push to Wuilt."
-    client = WuiltClient(api_key=api_key, store_id=store_id, locale=locale)
-    products = client.get_products()
+    "Optimize SEO for all (or specified) products, enriched with GSC data."
+    from seootter.wuilt.sync import get_wuilt_gsc_data
 
+    client = WuiltClient(api_key=api_key, store_id=store_id, locale=locale)
+
+    # Build a lookup: handle -> GSC data
+    gsc_by_handle = {
+        item["handle"]: item
+        for item in get_wuilt_gsc_data(
+            site_url, start_date, end_date, store_id=store_id, db_url=db_url
+        )
+    }
+
+    products = client.get_products()
     if product_ids:
         products = [p for p in products if p["id"] in product_ids]
 
@@ -124,6 +174,7 @@ def batch_optimize_products(
     for p in products:
         print(f"Optimizing: {p['title']} ({p['id']})")
         seo = p.get("seo") or {}
+        gsc = gsc_by_handle.get(p.get("handle", ""), {})
         try:
             result = optimize_and_push(
                 client=client,
@@ -132,14 +183,22 @@ def batch_optimize_products(
                 description_html=p.get("descriptionHtml", ""),
                 short_description=p.get("shortDescription", ""),
                 language=locale,
+                top_queries=gsc.get("top_queries", []),
+                total_impressions=gsc.get("total_impressions", 0),
+                avg_position=gsc.get("avg_position", 0.0),
+                avg_ctr=gsc.get("avg_ctr", 0.0),
             )
             result["product_id"] = p["id"]
             result["title"] = p["title"]
             result["old_seo"] = seo
+            result["gsc"] = gsc
             results.append(result)
             print(f"  -> SEO title: {result['optimized']['seo_title'][:60]}...")
         except Exception as e:
             print(f"  FAILED: {e}")
-            results.append({"product_id": p["id"], "title": p["title"], "error": str(e)})
+            results.append(
+                {"product_id": p["id"], "title": p["title"], "error": str(e)}
+            )
 
     return results
+

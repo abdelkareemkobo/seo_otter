@@ -7,7 +7,7 @@ Docs: https://abdelkareemkobo.github.io/seoottergsc_queries.html.md"""
 # %% auto #0
 __all__ = ['get_top_queries', 'get_top_pages', 'get_wins', 'get_top_queries_excluding_pages', 'get_page_analytics',
            'get_analytics_by_date_range', 'get_trends', 'get_analytics_by', 'compare_date_ranges',
-           'get_country_breakdown']
+           'get_country_breakdown', 'filter_ignored_queries', 'get_stored_property_totals']
 
 # %% ../../nbs/05b_gsc_queries.ipynb #imports
 from sqlmodel import Session, select
@@ -17,7 +17,7 @@ from functools import partial
 from fastcore.basics import compose
 from sqlalchemy import func
 from .filters import filter_site, filter_dates, filter_dimension, filter_exclude_pages
-from .filters import AnalyticsSummary
+from .filters import AnalyticsSummary, weighted_position, weighted_ctr
 
 # %% ../../nbs/05b_gsc_queries.ipynb #get_top_queries
 def get_top_queries(session: Session,  # Active database session
@@ -33,8 +33,8 @@ def get_top_queries(session: Session,  # Active database session
     base = select(GSCAnalytics.query,
                   func.sum(GSCAnalytics.clicks).label("total_clicks"),
                   func.sum(GSCAnalytics.impressions).label("total_impressions"),
-                  func.avg(GSCAnalytics.position).label("avg_position"),
-                  func.avg(GSCAnalytics.ctr).label("avg_ctr"))
+                  weighted_position().label("avg_position"),
+                  weighted_ctr().label("avg_ctr"))
     filters = [partial(filter_site, site_url=site_url),
                partial(filter_dates, start=start_date, end=end_date)]
     if country: filters.append(partial(filter_dimension, dimension="country", value=country))
@@ -54,8 +54,8 @@ def get_top_pages(session: Session, site_url: str, start_date: str, end_date: st
     base = select(GSCAnalytics.page,
                   func.sum(GSCAnalytics.clicks).label("total_clicks"),
                   func.sum(GSCAnalytics.impressions).label("total_impressions"),
-                  func.avg(GSCAnalytics.position).label("avg_position"),
-                  func.avg(GSCAnalytics.ctr).label("avg_ctr"))
+                  weighted_position().label("avg_position"),
+                  weighted_ctr().label("avg_ctr"))
     filters = [partial(filter_site, site_url=site_url),
                partial(filter_dates, start=start_date, end=end_date)]
     if country: filters.append(partial(filter_dimension, dimension="country", value=country))
@@ -76,8 +76,8 @@ def get_wins(session: Session, site_url: str, start_date: str, end_date: str,
     base = select(GSCAnalytics.query,
                   func.sum(GSCAnalytics.clicks).label("total_clicks"),
                   func.sum(GSCAnalytics.impressions).label("total_impressions"),
-                  func.avg(GSCAnalytics.position).label("avg_position"),
-                  func.avg(GSCAnalytics.ctr).label("avg_ctr"))
+                  weighted_position().label("avg_position"),
+                  weighted_ctr().label("avg_ctr"))
     filters = [partial(filter_site, site_url=site_url),
                partial(filter_dates, start=start_date, end=end_date)]
     if country: filters.append(partial(filter_dimension, dimension="country", value=country))
@@ -86,8 +86,8 @@ def get_wins(session: Session, site_url: str, start_date: str, end_date: str,
              .where(GSCAnalytics.query.isnot(None))
              .group_by(GSCAnalytics.query)
              .having(func.sum(GSCAnalytics.impressions) >= min_impressions,
-                     func.avg(GSCAnalytics.position) >= min_position,
-                     func.avg(GSCAnalytics.position) <= max_position)
+                     weighted_position() >= min_position,
+                     weighted_position() <= max_position)
              .order_by(func.sum(GSCAnalytics.impressions).desc())
              .limit(limit))
     return [row._asdict() for row in session.exec(query)]
@@ -131,8 +131,8 @@ def get_page_analytics(session: Session,  # Active database session
     base = filters(select(
         func.sum(GSCAnalytics.clicks).label("total_clicks"),
         func.sum(GSCAnalytics.impressions).label("total_impressions"),
-        func.avg(GSCAnalytics.position).label("avg_position"),
-        func.avg(GSCAnalytics.ctr).label("avg_ctr"),
+        weighted_position().label("avg_position"),
+        weighted_ctr().label("avg_ctr"),
     )).where(GSCAnalytics.page.contains(page_path))
     row = session.exec(base).first()
 
@@ -175,8 +175,8 @@ def get_trends(session: Session,  # Active database session
     columns = [GSCAnalytics.date,
                func.sum(GSCAnalytics.clicks).label("clicks"),
                func.sum(GSCAnalytics.impressions).label("impressions"),
-               func.avg(GSCAnalytics.position).label("avg_position"),
-               func.avg(GSCAnalytics.ctr).label("avg_ctr")]
+               weighted_position().label("avg_position"),
+               weighted_ctr().label("avg_ctr")]
     group_by = [GSCAnalytics.date]
     if dimension:
         dim_col = getattr(GSCAnalytics, dimension)
@@ -208,50 +208,21 @@ def get_analytics_by(session: Session,  # Active database session
     return [AnalyticsSummary(**row._asdict()) for row in session.exec(query)]
 
 # %% ../../nbs/05b_gsc_queries.ipynb #compare_date_ranges
-def compare_date_ranges(session: Session,  # Active database session
-                        site_url: str,  # GSC property URL
-                        start1: str,  # First period start date (YYYY-MM-DD)
-                        end1: str,  # First period end date (YYYY-MM-DD)
-                        start2: str,  # Second period start date (YYYY-MM-DD)
-                        end2: str,  # Second period end date (YYYY-MM-DD)
-                        page_url: str | None = None  # Optional specific page to compare
-                        ) -> dict:
-    "Compare GSC metrics between two date ranges, optionally for a specific page."
-    base = select(
-        func.sum(GSCAnalytics.clicks).label("clicks"),
-        func.sum(GSCAnalytics.impressions).label("impressions"),
-        func.avg(GSCAnalytics.position).label("avg_position"),
-        func.avg(GSCAnalytics.ctr).label("avg_ctr")
-    )
-    filters1 = compose(
-        partial(filter_site, site_url=site_url),
-        partial(filter_dates, start=start1, end=end1)
-    )
-    if page_url:
-        filters1 = compose(filters1, lambda q: q.where(GSCAnalytics.page == page_url))
-    row1 = session.exec(filters1(base)).first()
-
-    filters2 = compose(
-        partial(filter_site, site_url=site_url),
-        partial(filter_dates, start=start2, end=end2)
-    )
-    if page_url:
-        filters2 = compose(filters2, lambda q: q.where(GSCAnalytics.page == page_url))
-    row2 = session.exec(filters2(base)).first()
-
-    def to_dict(row):
-        return {
-            "clicks": row.clicks or 0,
-            "impressions": row.impressions or 0,
-            "avg_position": round(row.avg_position or 0, 2),
-            "avg_ctr": round((row.avg_ctr or 0) * 100, 2)
-        }
-
-    return {
-        "page_url": page_url,
-        "period1": {"start": start1, "end": end1, **to_dict(row1)},
-        "period2": {"start": start2, "end": end2, **to_dict(row2)}
-    }
+def compare_date_ranges(session: Session, site_url: str, start1: str, end1: str,
+                        start2: str, end2: str, page_url: str | None = None,
+                        *, auth=None) -> dict:
+    "Compare live ungrouped totals, never the incomplete query-detail cache. No external writes."
+    from seootter.gsc_client import GSCAuth, fetch_property_totals, get_date_range
+    auth = auth or GSCAuth()
+    periods = []
+    for start, end in ((start1, end1), (start2, end2)):
+        start, end = get_date_range("custom", start_date=start, end_date=end)
+        totals = fetch_property_totals(auth, site_url, start, end, page_url)
+        totals["avg_ctr"] = round(totals["avg_ctr"] * 100, 2)
+        totals["avg_position"] = round(totals["avg_position"], 2)
+        periods.append({"start": start, "end": end, **totals})
+    return {"page_url": page_url, "period1": periods[0], "period2": periods[1],
+            "source": "live ungrouped GSC totals"}
 
 # %% ../../nbs/05b_gsc_queries.ipynb #get_country_breakdown
 def get_country_breakdown(session: Session,  # Active database session
@@ -266,8 +237,8 @@ def get_country_breakdown(session: Session,  # Active database session
         GSCAnalytics.country,
         func.sum(GSCAnalytics.clicks).label("clicks"),
         func.sum(GSCAnalytics.impressions).label("impressions"),
-        func.avg(GSCAnalytics.position).label("avg_position"),
-        func.avg(GSCAnalytics.ctr).label("avg_ctr")
+        weighted_position().label("avg_position"),
+        weighted_ctr().label("avg_ctr")
     )
     filters = compose(
         partial(filter_site, site_url=site_url),
@@ -283,3 +254,38 @@ def get_country_breakdown(session: Session,  # Active database session
              .limit(limit))
 
     return [row._asdict() for row in session.exec(query)]
+
+# %% ../../nbs/05b_gsc_queries.ipynb #a5a5fcef
+from ..models import IgnoredKeyword
+
+def filter_ignored_queries(session: Session, website_id: int, queries: list[str], url: str | None = None) -> list[str]:
+    "Remove ignored keywords from a list of queries, checking website-level and URL-level rules."
+    stmt = select(IgnoredKeyword.keyword).where(IgnoredKeyword.website_id == website_id)
+    if url:
+        stmt = stmt.where((IgnoredKeyword.url == url) | (IgnoredKeyword.url.is_(None)))
+    else:
+        stmt = stmt.where(IgnoredKeyword.url.is_(None))
+    ignored = set(session.exec(stmt).all())
+    return [q for q in queries if q.lower() not in {k.lower() for k in ignored}]
+
+
+def get_stored_property_totals(session: Session, site_url: str, start_date: str, end_date: str) -> dict:
+    "Return complete daily ungrouped totals only; incomplete/legacy cache raises rather than undercounts."
+    from seootter.models import GSCPropertyTotal, GSCSyncDay
+    from seootter.gsc_client import get_date_range
+    from datetime import date
+    start_date, end_date = get_date_range("custom", start_date=start_date, end_date=end_date)
+    expected = (date.fromisoformat(end_date) - date.fromisoformat(start_date)).days + 1
+    rows = session.exec(select(GSCPropertyTotal).join(
+        GSCSyncDay, (GSCPropertyTotal.site_url == GSCSyncDay.site_url) &
+        (GSCPropertyTotal.date == GSCSyncDay.date)
+    ).where(GSCPropertyTotal.site_url == site_url,
+            GSCPropertyTotal.date.between(start_date, end_date))).all()
+    if len(rows) != expected:
+        raise ValueError(f"Incomplete property totals: {len(rows)}/{expected} days. Sync this range or request live totals.")
+    clicks, impressions = sum(r.clicks for r in rows), sum(r.impressions for r in rows)
+    return {"clicks": clicks, "impressions": impressions,
+            "avg_ctr": clicks / impressions if impressions else 0,
+            "avg_position": sum(r.position * r.impressions for r in rows) / impressions if impressions else 0,
+            "source": "stored daily ungrouped GSC totals", "complete_days": len(rows)}
+
