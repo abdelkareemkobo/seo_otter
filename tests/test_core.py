@@ -143,6 +143,8 @@ def test_ecommerce_product_audit() -> None:
         <p>Detailed product overview with lab results and usage guide.</p>
         <a href="/shipping">Shipping</a><a href="/returns">Returns</a><a href="/faq">FAQ</a>
         <img src="/whey.jpg" />
+        <img src="/icon.svg" alt="" />
+        <img src="/hash.webp" alt="cmpnhf2wv036k_whey.webp" />
       </body>
     </html>
     """
@@ -153,6 +155,8 @@ def test_ecommerce_product_audit() -> None:
     assert "Product" in audit.schema_types
     codes = {i.code for i in audit.issues}
     assert "missing_image_alt" in codes
+    assert "filename_image_alt" in codes
+    assert audit.images_missing_alt == 1  # alt="" decorative icon is NOT counted as missing
     assert "schema_product_merchant_fields" in codes
     # Missing offers.availability, offers.hasMerchantReturnPolicy, offers.shippingDetails
     product_finding = next(f for f in audit.schema_findings if f.schema_type == "Product")

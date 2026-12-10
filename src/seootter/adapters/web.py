@@ -95,7 +95,14 @@ def parse_html_document(
 
     images = soup.find_all("img")
     images_total = len(images)
-    images_missing_alt = sum(1 for img in images if not str(img.get("alt") or "").strip())
+    # Distinguish truly missing `alt` attribute from intentional decorative `alt=""` (valid WCAG)
+    images_missing_alt = sum(1 for img in images if img.get("alt") is None)
+    images_filename_alt = sum(
+        1
+        for img in images
+        if (alt := str(img.get("alt") or "").strip())
+        and re.search(r"\.(?:webp|png|jpe?g|gif|svg|avif)$", alt, re.IGNORECASE)
+    )
 
     jsonld = _extract_jsonld(soup)
 
@@ -123,6 +130,7 @@ def parse_html_document(
         external_links=external_links,
         images_total=images_total,
         images_missing_alt=images_missing_alt,
+        images_filename_alt=images_filename_alt,
         word_count=word_count,
         text=text,
         jsonld=jsonld,

@@ -117,6 +117,7 @@ class PageDocument(BaseModel):
     external_links: int = 0
     images_total: int = 0
     images_missing_alt: int = 0
+    images_filename_alt: int = 0
     word_count: int = 0
     text: str = ""
     jsonld: list[dict[str, Any]] = Field(default_factory=list)

@@ -198,7 +198,16 @@ def audit_page(doc: PageDocument) -> PageAudit:
             AuditIssue(
                 severity="warning",
                 code="missing_image_alt",
-                message=f"{doc.images_missing_alt} of {doc.images_total} images are missing alt text",
+                message=f"{doc.images_missing_alt} of {doc.images_total} images are missing an alt attribute",
+            )
+        )
+
+    if doc.images_filename_alt > 0:
+        issues.append(
+            AuditIssue(
+                severity="info",
+                code="filename_image_alt",
+                message=f"{doc.images_filename_alt} of {doc.images_total} images use raw filenames as alt text",
             )
         )
 
