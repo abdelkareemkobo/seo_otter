@@ -83,16 +83,26 @@ def parse_html_document(
 
     internal_links = 0
     external_links = 0
+    internal_targets: list[str] = []
+    external_targets: list[str] = []
+    seen_int: set[str] = set()
+    seen_ext: set[str] = set()
     for a in soup.find_all("a", href=True):
         href = str(a["href"]).strip()
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
-        resolved = urljoin(final_url or url, href)
+        resolved = urljoin(final_url or url, href).split("#", 1)[0]
         host = urlparse(resolved).netloc.lower().removeprefix("www.")
         if not host or host == base_host:
             internal_links += 1
+            if resolved not in seen_int:
+                seen_int.add(resolved)
+                internal_targets.append(resolved)
         else:
             external_links += 1
+            if resolved not in seen_ext:
+                seen_ext.add(resolved)
+                external_targets.append(resolved)
 
     images = soup.find_all("img")
     images_total = len(images)
@@ -129,6 +139,8 @@ def parse_html_document(
         og_tags=og_tags,
         internal_links=internal_links,
         external_links=external_links,
+        internal_link_targets=internal_targets,
+        external_link_targets=external_targets,
         images_total=images_total,
         images_missing_alt=images_missing_alt,
         images_filename_alt=images_filename_alt,
@@ -260,3 +272,31 @@ class WebSource:
         if not urls:
             return []
         return asyncio.run(self._fetch_many_async(urls, concurrency=concurrency))
+
+    async def _check_urls_status_async(
+        self, urls: list[str], *, concurrency: int = 12
+    ) -> dict[str, int]:
+        sem = asyncio.Semaphore(max(1, concurrency))
+
+        async def _probe(client: httpx.AsyncClient, u: str) -> tuple[str, int]:
+            async with sem:
+                try:
+                    resp = await client.head(u)
+                    if resp.status_code in (405, 403):
+                        resp = await client.get(u)
+                    return u, resp.status_code
+                except httpx.HTTPError:
+                    return u, 599
+
+        async with httpx.AsyncClient(
+            timeout=min(self.timeout, 10.0), headers=self.headers, follow_redirects=True
+        ) as client:
+            pairs = await asyncio.gather(*(_probe(client, u) for u in urls))
+        return dict(pairs)
+
+    def check_urls_status(self, urls: list[str], *, concurrency: int = 12) -> dict[str, int]:
+        """Concurrently HEAD-check (with GET fallback) a deduplicated list of link URLs."""
+        unique = list(dict.fromkeys(urls))
+        if not unique:
+            return {}
+        return asyncio.run(self._check_urls_status_async(unique, concurrency=concurrency))

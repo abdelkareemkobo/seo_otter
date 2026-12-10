@@ -115,6 +115,8 @@ class PageDocument(BaseModel):
     og_tags: dict[str, str] = Field(default_factory=dict)
     internal_links: int = 0
     external_links: int = 0
+    internal_link_targets: list[str] = Field(default_factory=list)
+    external_link_targets: list[str] = Field(default_factory=list)
     images_total: int = 0
     images_missing_alt: int = 0
     images_filename_alt: int = 0
@@ -231,15 +233,46 @@ class DuplicateGroup(BaseModel):
     urls: list[str]
 
 
+class BrokenLink(BaseModel):
+    source_url: str
+    target_url: str
+    status_code: int
+    is_internal: bool = True
+
+
 class SiteAuditSummary(BaseModel):
     site_url: str
     pages_audited: int
     http_errors: list[dict[str, Any]] = Field(default_factory=list)
     noindex_in_sitemap: list[str] = Field(default_factory=list)
+    orphan_pages: list[str] = Field(default_factory=list)
+    broken_links: list[BrokenLink] = Field(default_factory=list)
+    inbound_link_counts: dict[str, int] = Field(default_factory=dict)
     duplicate_titles: list[DuplicateGroup] = Field(default_factory=list)
     duplicate_descriptions: list[DuplicateGroup] = Field(default_factory=list)
     issue_counts: dict[str, int] = Field(default_factory=dict)
     pages: list[PageAudit] = Field(default_factory=list)
+
+
+class PageBrief(BaseModel):
+    """Single-call, token-efficient dossier combining HTML audit, Google+Bing data, gaps, and priorities."""
+
+    site_url: str
+    page_url: str
+    window: list[str]
+    audit: PageAudit
+    google_clicks: int = 0
+    google_impressions: int = 0
+    google_ctr: float = 0.0
+    google_position: float = 0.0
+    prev_google_clicks: int = 0
+    prev_google_impressions: int = 0
+    bing_clicks: int = 0
+    bing_impressions: int = 0
+    top_queries: list[QueryMetric] = Field(default_factory=list)
+    content_gaps: list[ContentGap] = Field(default_factory=list)
+    aio_drops: list[AioDrop] = Field(default_factory=list)
+    priorities: list[str] = Field(default_factory=list)
 
 
 class IndexStatusRecord(BaseModel):
@@ -295,6 +328,7 @@ class DoctorReport(BaseModel):
     bing_query_rows: int = 0
     google_secrets_exists: bool = False
     google_token_exists: bool = False
+    google_service_account_exists: bool = False
     bing_api_key_set: bool = False
     indexnow_key_set: bool = False
     adapters: dict[str, str] = Field(default_factory=dict)

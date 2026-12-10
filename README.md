@@ -21,6 +21,9 @@ Most SEO tools cost $100+/month, lock your Google Search Console data behind 16-
 ```bash
 uv tool install --editable .
 
+# First-time setup wizard (creates ~/.config/seootter/.env, DB, and registers first site)
+seootter init
+
 # Check setup, DB, adapters, and print copy-paste MCP config
 seootter doctor
 
@@ -42,9 +45,12 @@ seootter aio-drops example.com --days 28
 # Spot real unanswered queries on any live page
 seootter gaps example.com https://example.com/guide --days 28
 
-# Zero-config single-URL, async site-wide, or 2026 AI Search / GEO audit
+# 1-call page optimization brief (HTML/schema + Google & Bing + gaps + ordered priorities)
+seootter brief example.com https://example.com/guide --days 28
+
+# Zero-config single-URL, async site-wide (+ broken links/orphans), or 2026 AI Search / GEO audit
 seootter audit https://example.com/products/item --json
-seootter audit-site https://example.com --limit 50
+seootter audit-site https://example.com --limit 50 --check-links
 seootter geo-check https://example.com
 
 # Portfolio-wide SEO anomaly digest (traffic cliffs, rank drops, AIO CTR drops, stale syncs)

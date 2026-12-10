@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
 from .adapters import get_source
 from .adapters.web import WebSource
 from .analysis.audit import audit_page, audit_site_documents
+from .analysis.brief import build_page_brief
 from .analysis.digest import build_anomaly_digest
 from .analysis.gaps import find_content_gaps
 from .analysis.geo import run_geo_check
@@ -283,17 +284,31 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         }
 
     @mcp.tool()
-    def audit_site(site_url: str, limit: int = 30, concurrency: int = 8) -> dict[str, Any]:
-        """Concurrently crawl sitemap URLs to spot 4xx/5xx errors, noindex leaks, and duplicate titles."""
+    def audit_site(
+        site_url: str, limit: int = 30, concurrency: int = 8, check_links: bool = False
+    ) -> dict[str, Any]:
+        """Concurrently crawl sitemap URLs to spot 4xx/5xx, noindex leaks, orphans, duplicates & broken links."""
         ws = WebSource()
         urls = ws.list_urls(site_url, limit=limit)
         docs = ws.fetch_pages(urls, concurrency=concurrency)
-        summary = audit_site_documents(site_url, docs)
+        link_statuses: dict[str, int] | None = None
+        if check_links:
+            candidates: list[str] = []
+            for d in docs:
+                candidates.extend(d.internal_link_targets)
+                candidates.extend(d.external_link_targets)
+            link_statuses = ws.check_urls_status(candidates[:150], concurrency=max(concurrency, 12))
+        summary = audit_site_documents(site_url, docs, link_statuses=link_statuses)
         return {
             "site_url": summary.site_url,
             "pages_audited": summary.pages_audited,
             "http_errors": summary.http_errors,
             "noindex_in_sitemap": summary.noindex_in_sitemap,
+            "orphan_pages": summary.orphan_pages[:25],
+            "broken_links": [
+                [b.status_code, b.source_url, b.target_url, b.is_internal]
+                for b in summary.broken_links[:25]
+            ],
             "duplicate_titles": [d.model_dump() for d in summary.duplicate_titles],
             "duplicate_descriptions": [d.model_dump() for d in summary.duplicate_descriptions],
             "issue_counts": summary.issue_counts,
@@ -302,6 +317,37 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
                 for p in summary.pages
                 if p.issues or p.status_code >= 400
             ],
+        }
+
+    @mcp.tool()
+    def page_brief(site: str, page_url: str, days: int = 28) -> dict[str, Any]:
+        """1-call compact dossier: HTML/schema audit + Google/Bing metrics + gaps + ordered priorities."""
+        db = _db()
+        b = build_page_brief(db, site, page_url, days=days)
+        return {
+            "site_url": b.site_url,
+            "page_url": b.page_url,
+            "window": b.window,
+            "google": [b.google_clicks, b.google_impressions, b.google_ctr, b.google_position],
+            "prev_google": [b.prev_google_clicks, b.prev_google_impressions],
+            "bing": [b.bing_clicks, b.bing_impressions],
+            "html": {
+                "status": b.audit.status_code,
+                "title": b.audit.title,
+                "title_len": b.audit.title_length,
+                "desc_len": b.audit.meta_description_length,
+                "words": b.audit.word_count,
+                "h1s": b.audit.h1_count,
+                "schemas": b.audit.schema_types,
+                "issues": [[i.severity, i.code, i.message] for i in b.audit.issues],
+            },
+            "priorities": b.priorities,
+            "top_queries": compact_table(
+                b.top_queries, ["query", "impressions", "clicks", "position", "ctr"]
+            ),
+            "content_gaps": compact_table(
+                b.content_gaps, ["query", "impressions", "position", "is_question", "missing_terms"]
+            ),
         }
 
     @mcp.tool()

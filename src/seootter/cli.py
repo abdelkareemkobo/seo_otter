@@ -14,6 +14,7 @@ from . import __version__
 from .adapters import discover_adapters, get_source
 from .adapters.web import WebSource
 from .analysis.audit import audit_page, audit_site_documents
+from .analysis.brief import build_page_brief
 from .analysis.digest import build_anomaly_digest
 from .analysis.gaps import find_content_gaps
 from .analysis.geo import run_geo_check
@@ -136,14 +137,19 @@ def sync(
     as_json: Annotated[bool, typer.Option("--json")] = False,
     db: Annotated[str | None, typer.Option("--db")] = None,
     token: Annotated[str | None, typer.Option("--token", help="Path to OAuth token.pickle")] = None,
+    service_account: Annotated[str | None, typer.Option("--service-account", help="Google Service Account JSON for headless CI")] = None,
 ) -> None:
     """Incrementally sync missing finalized GSC days into local SQLite."""
-    settings = Settings.load(db_path=db, token_path=token)
+    settings = Settings.load(db_path=db, token_path=token, service_account_path=service_account)
     database = Database(settings.db_path)
     database.ensure_schema()
     prop = database.resolve_site_url(site)
 
-    provider = GSCProvider(settings.secrets_path, settings.token_path)
+    provider = GSCProvider(
+        settings.secrets_path,
+        settings.token_path,
+        service_account_path=settings.service_account_path,
+    )
     result = provider.sync_missing_days(
         database, prop, days=days, start_date=start_date, end_date=end_date
     )
@@ -488,6 +494,9 @@ def doctor(
         bing_query_rows=counts["bing_query_rows"],
         google_secrets_exists=settings.secrets_path.exists(),
         google_token_exists=settings.token_path.exists(),
+        google_service_account_exists=bool(
+            settings.service_account_path and settings.service_account_path.exists()
+        ),
         bing_api_key_set=bool(settings.bing_api_key),
         indexnow_key_set=bool(settings.indexnow_key),
         adapters={k: f"{v.__module__}.{v.__qualname__}" for k, v in discover_adapters().items()},
@@ -507,6 +516,11 @@ def doctor(
     table.add_row("Database", ok if report.db_exists else miss, f"{report.db_path} ({report.websites_count} sites, {report.gsc_rows:,} GSC rows, {report.bing_query_rows:,} Bing rows)")
     table.add_row("Google OAuth Secrets", ok if report.google_secrets_exists else miss, str(settings.secrets_path))
     table.add_row("Google OAuth Token", ok if report.google_token_exists else miss, str(settings.token_path))
+    table.add_row(
+        "Google Service Account",
+        ok if report.google_service_account_exists else "[dim]OPTIONAL[/dim]",
+        str(settings.service_account_path or "SEEOOTTER_SERVICE_ACCOUNT (for headless CI)"),
+    )
     table.add_row("Bing Webmaster Key", ok if report.bing_api_key_set else miss, "BING_WEBMASTER_API_KEY")
     table.add_row("IndexNow Key", ok if report.indexnow_key_set else miss, "INDEXNOW_API_KEY")
     table.add_row("Adapters", ok, ", ".join(sorted(report.adapters)) or "web")
@@ -520,13 +534,22 @@ def audit_site_cmd(
     site_url: Annotated[str, typer.Argument(help="Website root URL or sitemap.xml URL")],
     limit: Annotated[int, typer.Option("--limit", help="Max sitemap URLs to crawl")] = 30,
     concurrency: Annotated[int, typer.Option("--concurrency", help="Concurrent HTTP requests")] = 8,
+    check_links: Annotated[bool, typer.Option("--check-links", help="HEAD-check outbound links to catch 404/5xx targets")] = False,
+    max_links: Annotated[int, typer.Option("--max-links", help="Max unique links to probe when --check-links is set")] = 150,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Concurrently audit a site's sitemap for 4xx/5xx, noindex leaks, and duplicate metadata."""
+    """Concurrently audit a site's sitemap for 4xx/5xx, noindex leaks, orphans, duplicates & broken links."""
     ws = WebSource()
     found_urls = ws.list_urls(site_url, limit=limit)
     docs = ws.fetch_pages(found_urls, concurrency=concurrency)
-    summary = audit_site_documents(site_url, docs)
+    link_statuses: dict[str, int] | None = None
+    if check_links:
+        candidates: list[str] = []
+        for d in docs:
+            candidates.extend(d.internal_link_targets)
+            candidates.extend(d.external_link_targets)
+        link_statuses = ws.check_urls_status(candidates[:max_links], concurrency=max(concurrency, 12))
+    summary = audit_site_documents(site_url, docs, link_statuses=link_statuses)
 
     if as_json:
         _emit_json(summary)
@@ -536,7 +559,9 @@ def audit_site_cmd(
         f"[bold]{summary.site_url}[/bold] — audited {summary.pages_audited} pages | "
         f"HTTP errors: [red]{len(summary.http_errors)}[/red] | "
         f"noindex in sitemap: [yellow]{len(summary.noindex_in_sitemap)}[/yellow] | "
-        f"dup titles: {len(summary.duplicate_titles)} | dup descs: {len(summary.duplicate_descriptions)}"
+        f"orphans: [yellow]{len(summary.orphan_pages)}[/yellow] | "
+        f"broken links: [red]{len(summary.broken_links)}[/red] | "
+        f"dup titles: {len(summary.duplicate_titles)}"
     )
     if summary.issue_counts:
         table = Table(title="Site-Wide Issue Counts")
@@ -545,6 +570,18 @@ def audit_site_cmd(
         for code, cnt in summary.issue_counts.items():
             table.add_row(code, str(cnt))
         console.print(table)
+    if summary.orphan_pages:
+        console.print("[yellow]Orphan pages (0 inbound links from crawled pages):[/yellow]")
+        for u in summary.orphan_pages[:10]:
+            console.print(f"  - {u}")
+    if summary.broken_links:
+        b_table = Table(title="Broken Links Found")
+        b_table.add_column("Status", style="red")
+        b_table.add_column("Source", overflow="fold")
+        b_table.add_column("Broken Target", overflow="fold")
+        for bl in summary.broken_links[:15]:
+            b_table.add_row(str(bl.status_code), bl.source_url, bl.target_url)
+        console.print(b_table)
     if summary.noindex_in_sitemap:
         console.print("[yellow]Noindex URLs found in sitemap.xml:[/yellow]")
         for u in summary.noindex_in_sitemap[:10]:
@@ -553,6 +590,105 @@ def audit_site_cmd(
         console.print("[yellow]Duplicate <title> tags:[/yellow]")
         for grp in summary.duplicate_titles[:5]:
             console.print(f"  - {grp.value!r} ({len(grp.urls)} pages)")
+
+
+@app.command()
+def brief(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    page_url: Annotated[str, typer.Argument(help="Exact live URL to build a 1-call optimization dossier for")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    adapter: Annotated[str, typer.Option("--adapter")] = "web",
+    fmt: Annotated[str, typer.Option("--format", "-f", help="table|compact|json")] = "table",
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """1-call page dossier combining HTML/schema audit, Google+Bing metrics, content gaps & priorities."""
+    database = _load_db(db)
+    dossier = build_page_brief(database, site, page_url, days=days, adapter=adapter)
+
+    if fmt == "compact":
+        typer.echo(dumps_compact_json(dossier))
+        return
+    if fmt == "json":
+        _emit_json(dossier)
+        return
+
+    console.print(
+        f"[bold]{dossier.page_url}[/bold] ({dossier.window[0]} → {dossier.window[1]})\n"
+        f"Google: {dossier.google_clicks:,} cl / {dossier.google_impressions:,} imp "
+        f"(CTR {dossier.google_ctr * 100:.2f}%, pos {dossier.google_position:.1f}) | "
+        f"Bing: {dossier.bing_clicks:,} cl / {dossier.bing_impressions:,} imp\n"
+        f"HTML: HTTP {dossier.audit.status_code}, {dossier.audit.word_count} words, "
+        f"title {dossier.audit.title_length} chars, schemas: {', '.join(dossier.audit.schema_types) or 'none'}"
+    )
+    if dossier.priorities:
+        console.print("\n[bold]Top Priorities:[/bold]")
+        for idx, item in enumerate(dossier.priorities, 1):
+            console.print(f"  {idx}. {item}")
+    if dossier.top_queries:
+        q_table = Table(title="Top Queries for This Page")
+        q_table.add_column("Query", style="bold")
+        q_table.add_column("Impr", justify="right")
+        q_table.add_column("Clicks", justify="right")
+        q_table.add_column("Pos", justify="right")
+        for q in dossier.top_queries[:8]:
+            q_table.add_row(q.query, f"{q.impressions:,}", f"{q.clicks:,}", f"{q.position:.1f}")
+        console.print(q_table)
+
+
+@app.command()
+def init(
+    site_url: Annotated[str | None, typer.Option("--url", help="First website URL to register")] = None,
+    site_name: Annotated[str | None, typer.Option("--name", help="Short website name")] = None,
+    lang: Annotated[str, typer.Option("--lang")] = "en",
+    service_account: Annotated[str | None, typer.Option("--service-account", help="Path to Google Service Account JSON")] = None,
+    bing_api_key: Annotated[str | None, typer.Option("--bing-key", help="Bing Webmaster Tools API key")] = None,
+    non_interactive: Annotated[bool, typer.Option("--non-interactive", help="Skip prompts and use flags/defaults")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Quick 60-second setup wizard: writes ~/.config/seootter/.env, creates DB, and registers a site."""
+    from .config import CONFIG_DIR, DATA_DIR
+
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    env_file = CONFIG_DIR / ".env"
+
+    if not non_interactive:
+        if not site_url:
+            site_url = typer.prompt("First website URL (leave blank to skip)", default="")
+        if site_url and not site_name:
+            default_name = site_url.removeprefix("https://").removeprefix("http://").split("/")[0]
+            site_name = typer.prompt("Short site name", default=default_name)
+        if not service_account:
+            service_account = typer.prompt(
+                "Google Service Account JSON path (optional, for headless CI)", default=""
+            )
+        if not bing_api_key:
+            bing_api_key = typer.prompt("Bing Webmaster API key (optional)", default="")
+
+    existing: dict[str, str] = {}
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                existing[k.strip()] = v.strip()
+
+    db_target = db or existing.get("SEEOOTTER_DB_URL") or f"sqlite:///{DATA_DIR / 'seo.db'}"
+    existing["SEEOOTTER_DB_URL"] = db_target
+    if service_account:
+        existing["SEEOOTTER_SERVICE_ACCOUNT"] = service_account
+    if bing_api_key:
+        existing["BING_WEBMASTER_API_KEY"] = bing_api_key
+
+    env_file.write_text("\n".join(f"{k}={v}" for k, v in existing.items()) + "\n")
+    env_file.chmod(0o600)
+
+    database = _load_db(db)
+    if site_url:
+        name = site_name or site_url.removeprefix("https://").removeprefix("http://").split("/")[0]
+        saved = database.add_website(url=site_url, name=name, lang=lang)
+        console.print(f"Registered site [bold]{saved.name}[/bold] (id={saved.id}, url={saved.url})")
+
+    console.print(f"Saved config to [bold]{env_file}[/bold] (chmod 600).")
+    doctor(as_json=False, db=db)
 
 
 @app.command("index-check")

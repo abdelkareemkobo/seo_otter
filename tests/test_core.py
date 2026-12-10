@@ -185,6 +185,7 @@ def test_mcp_server_registers_tools(tmp_path: Path) -> None:
         "compare_engines",
         "geo_check",
         "anomaly_digest",
+        "page_brief",
     }.issubset(tools)
     # IndexNow must stay CLI-only (MCP stays strictly read-only)
     assert all("indexnow" not in name for name in tools)
@@ -464,6 +465,54 @@ def test_anomaly_digest_detects_cliff_and_stale_sync(tmp_path: Path) -> None:
     assert "impression_cliff" in codes
     assert "click_cliff" in codes
     assert "rank_collapse" in codes
+
+
+def test_orphan_pages_broken_links_and_page_brief(tmp_path: Path, monkeypatch) -> None:
+    from seootter.analysis.audit import audit_site_documents
+    from seootter.analysis.brief import build_page_brief
+
+    home = parse_html_document(
+        "https://example.com/",
+        "<html><head><title>Home</title></head><body><h1>Home</h1><a href='/linked'>Linked</a><a href='/dead'>Dead</a></body></html>",
+    )
+    linked = parse_html_document(
+        "https://example.com/linked",
+        "<html><head><title>Linked</title></head><body><h1>Linked</h1><a href='/'>Home</a></body></html>",
+    )
+    orphan = parse_html_document(
+        "https://example.com/orphan",
+        "<html><head><title>Orphan</title></head><body><h1>Orphan</h1><a href='/'>Home</a></body></html>",
+    )
+
+    summary = audit_site_documents(
+        "https://example.com",
+        [home, linked, orphan],
+        link_statuses={"https://example.com/dead": 404, "https://example.com/linked": 200},
+    )
+    assert summary.orphan_pages == ["https://example.com/orphan"]
+    assert len(summary.broken_links) == 1
+    assert summary.broken_links[0].target_url == "https://example.com/dead"
+    assert summary.broken_links[0].status_code == 404
+
+    db = _seed_db(tmp_path)
+    fake_doc = parse_html_document(
+        "https://example.com/shoes",
+        "<html><head><title>Running Shoes</title></head><body><h1>Running Shoes</h1><p>Comfort shoes for daily runs.</p></body></html>",
+    )
+
+    class _FakeSource:
+        name = "web"
+
+        def fetch_page(self, url: str):
+            return fake_doc
+
+    monkeypatch.setattr("seootter.analysis.brief.get_source", lambda name="web": _FakeSource())
+    dossier = build_page_brief(db, "example.com", "https://example.com/shoes", days=1)
+    assert dossier.google_impressions == 900
+    assert dossier.google_clicks == 26
+    assert len(dossier.priorities) >= 1
+    assert any("CTR SQUEEZE" in p or "missing_meta_description" in p for p in dossier.priorities)
+
 
 
 

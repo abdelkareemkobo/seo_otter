@@ -110,11 +110,24 @@ def resolve_indexnow_key(explicit: str | None = None) -> str | None:
     return explicit or os.getenv("INDEXNOW_API_KEY")
 
 
+def resolve_service_account_path(explicit: str | Path | None = None) -> Path | None:
+    """Resolve optional Google Service Account JSON key for headless/CI GSC access."""
+    _load_env()
+    if explicit is not None:
+        return Path(explicit).expanduser()
+    env_val = os.getenv("SEEOOTTER_SERVICE_ACCOUNT") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+    if env_val:
+        return Path(env_val).expanduser()
+    default_sa = CONFIG_DIR / "service_account.json"
+    return default_sa if default_sa.exists() else None
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: Path
     secrets_path: Path
     token_path: Path
+    service_account_path: Path | None = None
     bing_api_key: str | None = None
     indexnow_key: str | None = None
 
@@ -124,6 +137,7 @@ class Settings:
         db_path: str | Path | None = None,
         secrets_path: str | Path | None = None,
         token_path: str | Path | None = None,
+        service_account_path: str | Path | None = None,
         bing_api_key: str | None = None,
         indexnow_key: str | None = None,
     ) -> Settings:
@@ -131,6 +145,7 @@ class Settings:
             db_path=resolve_db_path(db_path),
             secrets_path=resolve_secrets_path(secrets_path),
             token_path=resolve_token_path(token_path),
+            service_account_path=resolve_service_account_path(service_account_path),
             bing_api_key=resolve_bing_api_key(bing_api_key),
             indexnow_key=resolve_indexnow_key(indexnow_key),
         )

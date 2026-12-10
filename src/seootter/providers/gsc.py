@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
@@ -66,14 +67,21 @@ def iter_dates(start_date: str, end_date: str) -> list[str]:
 
 
 class GSCProvider:
-    """Read-only Google Search Console API client with cached OAuth credentials."""
+    """Read-only Google Search Console API client supporting Service Account (headless/CI) or OAuth."""
 
     name = "gsc"
 
-    def __init__(self, secrets_path: Path, token_path: Path):
+    def __init__(
+        self,
+        secrets_path: Path,
+        token_path: Path,
+        *,
+        service_account_path: Path | None = None,
+    ):
         self.secrets_path = Path(secrets_path)
         self.token_path = Path(token_path)
-        self._credentials: Credentials | None = None
+        self.service_account_path = Path(service_account_path) if service_account_path else None
+        self._credentials: Any = None
         self._service: Any = None
 
     def _load_token(self) -> Credentials | None:
@@ -87,19 +95,33 @@ class GSCProvider:
         with open(self.token_path, "wb") as f:
             pickle.dump(creds, f)
 
-    def get_credentials(self, *, interactive: bool = True) -> Credentials:
-        if self._credentials is None:
-            self._credentials = self._load_token()
+    def get_credentials(self, *, interactive: bool = True) -> Any:
+        if self._credentials is not None:
+            if getattr(self._credentials, "expired", False) and getattr(
+                self._credentials, "refresh_token", None
+            ):
+                self._credentials.refresh(GoogleRequest())
+                self._save_token(self._credentials)
+            return self._credentials
 
+        # Headless Service Account takes precedence when explicitly configured and present
+        if self.service_account_path and self.service_account_path.exists():
+            self._credentials = service_account.Credentials.from_service_account_file(
+                str(self.service_account_path), scopes=GSC_READONLY_SCOPE
+            )
+            return self._credentials
+
+        self._credentials = self._load_token()
         if self._credentials is None:
             if not interactive:
                 raise RuntimeError(
-                    f"No Google OAuth token at {self.token_path}. Run `seootter sync` interactively once."
+                    f"No Google OAuth token at {self.token_path} or service account JSON. "
+                    "Set SEEOOTTER_SERVICE_ACCOUNT for headless CI or run `seootter sync` interactively."
                 )
             if not self.secrets_path.exists():
                 raise FileNotFoundError(
-                    f"Missing OAuth client secrets at {self.secrets_path}. "
-                    "Download desktop OAuth credentials from Google Cloud Console."
+                    f"Missing OAuth client secrets at {self.secrets_path} (and no service account JSON). "
+                    "Run `seootter init` or download credentials from Google Cloud Console."
                 )
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(self.secrets_path), scopes=GSC_READONLY_SCOPE

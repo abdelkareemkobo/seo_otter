@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from ..models import (
     AuditIssue,
+    BrokenLink,
     DuplicateGroup,
     PageAudit,
     PageDocument,
@@ -267,8 +268,19 @@ def audit_page(doc: PageDocument) -> PageAudit:
     )
 
 
-def audit_site_documents(site_url: str, docs: list[PageDocument]) -> SiteAuditSummary:
-    """Aggregate per-page audits to catch site-wide 4xx/5xx, noindex-in-sitemap, and duplicates."""
+def _norm_url_key(url: str) -> str:
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/") or "/"
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}"
+
+
+def audit_site_documents(
+    site_url: str,
+    docs: list[PageDocument],
+    *,
+    link_statuses: dict[str, int] | None = None,
+) -> SiteAuditSummary:
+    """Aggregate per-page audits: 4xx/5xx, noindex-in-sitemap, duplicates, orphan pages & broken links."""
     pages = [audit_page(doc) for doc in docs]
     http_errors: list[dict[str, Any]] = []
     noindex_in_sitemap: list[str] = []
@@ -276,7 +288,14 @@ def audit_site_documents(site_url: str, docs: list[PageDocument]) -> SiteAuditSu
     descs_map: dict[str, list[str]] = {}
     issue_counts: dict[str, int] = {}
 
+    crawled_keys = {_norm_url_key(doc.final_url or doc.url): (doc.final_url or doc.url) for doc in docs}
+    inbound_counts: dict[str, int] = {url: 0 for url in crawled_keys.values()}
+    broken_links: list[BrokenLink] = []
+
     for doc, audit in zip(docs, pages, strict=True):
+        src_url = doc.final_url or doc.url
+        src_key = _norm_url_key(src_url)
+
         if audit.status_code >= 400:
             http_errors.append({"url": audit.url, "status_code": audit.status_code})
         if audit.meta_robots and "noindex" in audit.meta_robots.lower():
@@ -289,8 +308,41 @@ def audit_site_documents(site_url: str, docs: list[PageDocument]) -> SiteAuditSu
         if norm_desc:
             descs_map.setdefault(norm_desc, []).append(audit.url)
 
+        for target in doc.internal_link_targets:
+            t_key = _norm_url_key(target)
+            if t_key != src_key and t_key in crawled_keys:
+                inbound_counts[crawled_keys[t_key]] += 1
+            if link_statuses and link_statuses.get(target, 200) >= 400:
+                broken_links.append(
+                    BrokenLink(
+                        source_url=src_url,
+                        target_url=target,
+                        status_code=link_statuses[target],
+                        is_internal=True,
+                    )
+                )
+
+        if link_statuses:
+            for target in doc.external_link_targets:
+                if link_statuses.get(target, 200) >= 400:
+                    broken_links.append(
+                        BrokenLink(
+                            source_url=src_url,
+                            target_url=target,
+                            status_code=link_statuses[target],
+                            is_internal=False,
+                        )
+                    )
+
         for issue in audit.issues:
             issue_counts[issue.code] = issue_counts.get(issue.code, 0) + 1
+
+    # Exclude homepage "/" from orphan detection (homepages are entry points)
+    orphan_pages = sorted(
+        url
+        for url, count in inbound_counts.items()
+        if count == 0 and (urlparse(url).path.rstrip("/") or "/") != "/"
+    )
 
     dup_titles = [
         DuplicateGroup(value=val, urls=urls)
@@ -310,6 +362,9 @@ def audit_site_documents(site_url: str, docs: list[PageDocument]) -> SiteAuditSu
         pages_audited=len(pages),
         http_errors=http_errors,
         noindex_in_sitemap=noindex_in_sitemap,
+        orphan_pages=orphan_pages,
+        broken_links=broken_links,
+        inbound_link_counts=dict(sorted(inbound_counts.items(), key=lambda kv: kv[1], reverse=True)),
         duplicate_titles=dup_titles,
         duplicate_descriptions=dup_descs,
         issue_counts=dict(sorted(issue_counts.items(), key=lambda kv: kv[1], reverse=True)),
