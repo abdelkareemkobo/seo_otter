@@ -636,9 +636,11 @@ class Database:
         return schema
 
     def run_readonly_sql(
-        self, sql: str, *, max_rows: int = 100
+        self, sql: str, *, max_rows: int = 100, timeout_seconds: float = 3.0, max_cell_chars: int = 500
     ) -> dict[str, object]:
-        """Execute a strictly read-only SELECT/WITH SQL query with row-limit guard."""
+        """Execute a strictly read-only SELECT/WITH SQL query with row, cell, and time guards."""
+        import time
+
         cleaned = sql.strip().rstrip(";").strip()
         if not cleaned:
             raise ValueError("SQL query must not be empty.")
@@ -654,15 +656,32 @@ class Database:
         if path_str == ":memory:":
             conn = sqlite3.connect(path_str)
         else:
-            conn = sqlite3.connect(f"file:{self.path.resolve()}?mode=ro", uri=True)
+            conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+
+        deadline = time.monotonic() + max(0.2, timeout_seconds)
+
+        def _check_timeout() -> int:
+            return 1 if time.monotonic() > deadline else 0
 
         try:
             conn.execute("PRAGMA query_only = ON")
-            cur = conn.execute(cleaned)
-            columns = [desc[0] for desc in (cur.description or [])]
-            fetched = cur.fetchmany(cap + 1)
+            conn.set_progress_handler(_check_timeout, 10000)
+            try:
+                cur = conn.execute(cleaned)
+                columns = [desc[0] for desc in (cur.description or [])]
+                fetched = cur.fetchmany(cap + 1)
+            except sqlite3.OperationalError as exc:
+                if "interrupted" in str(exc).lower():
+                    raise TimeoutError(f"SQL query exceeded {timeout_seconds:.1f}s timeout.") from exc
+                raise
             truncated = len(fetched) > cap
-            rows = [list(r) for r in fetched[:cap]]
+            rows = [
+                [
+                    (v[:max_cell_chars] + "…") if isinstance(v, str) and len(v) > max_cell_chars else v
+                    for v in r
+                ]
+                for r in fetched[:cap]
+            ]
             return {
                 "columns": columns,
                 "rows": rows,

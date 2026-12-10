@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
+import socket
 from typing import Any
 from urllib.parse import urljoin, urlparse
 from xml.etree import ElementTree
@@ -15,6 +17,32 @@ from bs4 import BeautifulSoup
 from ..models import PageDocument
 
 DEFAULT_USER_AGENT = "seootter/2.0 (+https://github.com/abdelkareemkobo/seo_otter)"
+_SKIP_HREF_PREFIXES = ("#", "mailto:", "tel:", "javascript:", "data:", "sms:", "blob:")
+
+
+def validate_public_url(url: str) -> str:
+    """Reject non-http(s) schemes and private/loopback/link-local hosts to prevent SSRF."""
+    target = url if "://" in url else f"https://{url}"
+    parsed = urlparse(target)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Unsupported URL: {url!r}")
+    host = parsed.hostname.lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise ValueError(f"Refusing to fetch private/local host: {host!r}")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return target
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                raise ValueError(f"Refusing to fetch non-public IP ({ip_str}) for host {host!r}")
+        except ValueError as exc:
+            if "Refusing" in str(exc):
+                raise
+    return target
 
 
 def _extract_jsonld(soup: BeautifulSoup) -> list[dict[str, Any]]:
@@ -46,6 +74,7 @@ def parse_html_document(
     status_code: int = 200,
     final_url: str | None = None,
     source: str = "web",
+    x_robots_tag: str | None = None,
 ) -> PageDocument:
     """Parse raw HTML into a normalized PageDocument (pure function, easy to unit test)."""
     soup = BeautifulSoup(html, "lxml")
@@ -58,10 +87,14 @@ def parse_html_document(
     if desc_tag and desc_tag.get("content"):
         meta_desc = str(desc_tag["content"]).strip()
 
-    meta_robots: str | None = None
-    robots_tag = soup.find("meta", attrs={"name": re.compile(r"^robots$", re.IGNORECASE)})
-    if robots_tag and robots_tag.get("content"):
-        meta_robots = str(robots_tag["content"]).strip()
+    robots_parts: list[str] = []
+    for r_name in ("robots", "googlebot"):
+        robots_tag = soup.find("meta", attrs={"name": re.compile(rf"^{r_name}$", re.IGNORECASE)})
+        if robots_tag and robots_tag.get("content"):
+            robots_parts.append(str(robots_tag["content"]).strip())
+    if x_robots_tag and x_robots_tag.strip():
+        robots_parts.append(x_robots_tag.strip())
+    meta_robots: str | None = ", ".join(dict.fromkeys(robots_parts)) if robots_parts else None
 
     canonical: str | None = None
     canon_tag = soup.find("link", attrs={"rel": lambda v: v and "canonical" in [x.lower() for x in (v if isinstance(v, list) else [v])]})
@@ -89,10 +122,16 @@ def parse_html_document(
     seen_ext: set[str] = set()
     for a in soup.find_all("a", href=True):
         href = str(a["href"]).strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+        if not href or href.lower().startswith(_SKIP_HREF_PREFIXES):
             continue
-        resolved = urljoin(final_url or url, href).split("#", 1)[0]
-        host = urlparse(resolved).netloc.lower().removeprefix("www.")
+        try:
+            resolved = urljoin(final_url or url, href).split("#", 1)[0]
+            parsed_res = urlparse(resolved)
+            if parsed_res.scheme not in ("http", "https"):
+                continue
+            host = parsed_res.netloc.lower().removeprefix("www.")
+        except ValueError:
+            continue
         if not host or host == base_host:
             internal_links += 1
             if resolved not in seen_int:
@@ -233,33 +272,42 @@ class WebSource:
             return list(dict.fromkeys(urls))[:limit]
 
     def fetch_page(self, url: str) -> PageDocument:
-        target = url if "://" in url else f"https://{url}"
+        target = validate_public_url(url)
         with self._client() as client:
             resp = client.get(target)
+        final = str(resp.url)
+        validate_public_url(final)
         return parse_html_document(
             target,
             resp.text,
             status_code=resp.status_code,
-            final_url=str(resp.url),
+            final_url=final,
             source=self.name,
+            x_robots_tag=resp.headers.get("x-robots-tag"),
         )
 
     async def _fetch_many_async(self, urls: list[str], *, concurrency: int = 8) -> list[PageDocument]:
         sem = asyncio.Semaphore(max(1, concurrency))
 
         async def _one(client: httpx.AsyncClient, raw_url: str) -> PageDocument:
-            target = raw_url if "://" in raw_url else f"https://{raw_url}"
+            try:
+                target = validate_public_url(raw_url)
+            except ValueError:
+                return PageDocument(url=raw_url, status_code=400, final_url=raw_url, source=self.name)
             async with sem:
                 try:
                     resp = await client.get(target)
+                    final = str(resp.url)
+                    validate_public_url(final)
                     return parse_html_document(
                         target,
                         resp.text,
                         status_code=resp.status_code,
-                        final_url=str(resp.url),
+                        final_url=final,
                         source=self.name,
+                        x_robots_tag=resp.headers.get("x-robots-tag"),
                     )
-                except httpx.HTTPError:
+                except (httpx.HTTPError, ValueError):
                     return PageDocument(url=target, status_code=599, final_url=target, source=self.name)
 
         async with httpx.AsyncClient(

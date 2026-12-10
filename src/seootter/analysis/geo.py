@@ -23,12 +23,12 @@ AI_BOTS: list[tuple[str, str]] = [
 
 
 def parse_robots_groups(robots_txt: str) -> dict[str, list[tuple[str, str]]]:
-    """Parse robots.txt into lowercase user-agent -> list of ('allow'|'disallow', path) rules."""
+    """Parse robots.txt (stripping UTF-8 BOM) into lowercase user-agent -> rules."""
     groups: dict[str, list[tuple[str, str]]] = {}
     current_agents: list[str] = []
     saw_rule = False
 
-    for raw_line in robots_txt.splitlines():
+    for raw_line in robots_txt.lstrip("\ufeff").splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line or ":" not in line:
             continue
@@ -68,8 +68,10 @@ def evaluate_bot_access(
         if directive == "disallow" and pattern != "/":
             partial_disallows.append(pattern)
 
-        # Simple prefix / wildcard match against target path
-        regex = "^" + re.escape(pattern).replace(r"\*", ".*")
+        # RFC 9309 wildcard (*) and end-of-URL anchor ($) matching
+        end_anchor = pattern.endswith("$")
+        core = pattern[:-1] if end_anchor else pattern
+        regex = "^" + re.escape(core).replace(r"\*", ".*") + ("$" if end_anchor else "")
         if re.match(regex, path):
             score = len(pattern)
             # On equal length, Allow takes precedence over Disallow (RFC 9309)
@@ -180,7 +182,12 @@ def evaluate_geo_readiness(
     has_primary_entity = False
     for block in doc.jsonld:
         raw_t = block.get("@type")
-        types = [raw_t] if isinstance(raw_t, str) else list(raw_t or [])
+        if isinstance(raw_t, str):
+            types = [raw_t]
+        elif isinstance(raw_t, list):
+            types = [str(x) for x in raw_t]
+        else:
+            types = []
         if any(t in ("Organization", "Person", "Store", "LocalBusiness") for t in types) and block.get("sameAs"):
             has_org_same_as = True
         if any(t in ("FAQPage", "QAPage") for t in types):

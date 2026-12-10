@@ -302,7 +302,8 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
             for d in docs:
                 candidates.extend(d.internal_link_targets)
                 candidates.extend(d.external_link_targets)
-            link_statuses = ws.check_urls_status(candidates[:150], concurrency=max(concurrency, 12))
+            unique_candidates = list(dict.fromkeys(candidates))[:150]
+            link_statuses = ws.check_urls_status(unique_candidates, concurrency=max(concurrency, 12))
         summary = audit_site_documents(site_url, docs, link_statuses=link_statuses)
         return {
             "site_url": summary.site_url,
@@ -542,7 +543,7 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
             service_account_path=settings.service_account_path,
         )
         return provider.fetch_ai_search_report(
-            prop, mode=mode, dimension=dimension, days=days, limit=limit
+            prop, mode=mode, dimension=dimension, days=days, limit=limit, interactive=False
         )
 
     return mcp

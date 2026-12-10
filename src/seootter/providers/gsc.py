@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import service_account
@@ -14,15 +16,17 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+from ..config import CONFIG_DIR
 from ..db import Database
 from ..models import IndexStatusRecord, PropertyTotal, SyncResult
 
 GSC_READONLY_SCOPE = ["https://www.googleapis.com/auth/webmasters.readonly"]
+GSC_TIMEZONE = ZoneInfo("America/Los_Angeles")
 
 
 def latest_finalized_date(today: date | None = None) -> date:
-    """GSC data finalizes ~3 days behind wall-clock today."""
-    ref = today or datetime.now().date()
+    """GSC data finalizes ~3 days behind Google Search Console's Pacific timezone day."""
+    ref = today or datetime.now(GSC_TIMEZONE).date()
     return ref - timedelta(days=3)
 
 
@@ -85,15 +89,35 @@ class GSCProvider:
         self._service: Any = None
 
     def _load_token(self) -> Credentials | None:
-        if not self.token_path.exists():
-            return None
-        with open(self.token_path, "rb") as f:
-            return pickle.load(f)
+        """Load OAuth credentials from JSON (safe); one-time migrate user's ~/.config/seootter/token.pickle."""
+        if self.token_path.exists():
+            if self.token_path.suffix == ".json":
+                info = json.loads(self.token_path.read_text(encoding="utf-8"))
+                return Credentials.from_authorized_user_info(info, scopes=GSC_READONLY_SCOPE)
+            # Only permit legacy pickle migration if explicitly located inside user CONFIG_DIR
+            if self.token_path.resolve().parent == CONFIG_DIR.resolve():
+                with open(self.token_path, "rb") as f:
+                    creds = pickle.load(f)
+                return creds
+            raise ValueError(
+                f"Refusing to unpickle untrusted token file {self.token_path}. "
+                "Use JSON token storage at ~/.config/seootter/token.json."
+            )
+
+        # Safe one-time auto-migration from legacy ~/.config/seootter/token.pickle -> token.json
+        legacy_pickle = CONFIG_DIR / "token.pickle"
+        if self.token_path.suffix == ".json" and legacy_pickle.exists():
+            with open(legacy_pickle, "rb") as f:
+                creds = pickle.load(f)
+            self._save_token(creds)
+            return creds
+        return None
 
     def _save_token(self, creds: Credentials) -> None:
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.token_path, "wb") as f:
-            pickle.dump(creds, f)
+        target = self.token_path.with_suffix(".json") if self.token_path.suffix == ".pickle" else self.token_path
+        target.write_text(creds.to_json(), encoding="utf-8")
+        target.chmod(0o600)
 
     def get_credentials(self, *, interactive: bool = True) -> Any:
         if self._credentials is not None:
@@ -116,7 +140,7 @@ class GSCProvider:
             if not interactive:
                 raise RuntimeError(
                     f"No Google OAuth token at {self.token_path} or service account JSON. "
-                    "Set SEEOOTTER_SERVICE_ACCOUNT for headless CI or run `seootter sync` interactively."
+                    "Set SEOOTTER_SERVICE_ACCOUNT for headless CI or run `seootter sync` interactively."
                 )
             if not self.secrets_path.exists():
                 raise FileNotFoundError(
@@ -134,9 +158,11 @@ class GSCProvider:
             self._save_token(self._credentials)
         return self._credentials
 
-    def _get_service(self) -> Any:
+    def _get_service(self, *, interactive: bool = True) -> Any:
         if self._service is None:
-            self._service = build("searchconsole", "v1", credentials=self.get_credentials())
+            self._service = build(
+                "searchconsole", "v1", credentials=self.get_credentials(interactive=interactive)
+            )
         return self._service
 
     def fetch_rows(
@@ -150,11 +176,12 @@ class GSCProvider:
         page_url: str | None = None,
         search_type: str | None = None,
         scope: str | None = None,
+        interactive: bool = True,
     ) -> list[dict]:
         """Paginate all API-exposed rows (supports 2026 scope='generativeAi' & type='webMultimodal')."""
         if dimensions is None:
             dimensions = ["query", "page", "country", "device"]
-        service = self._get_service()
+        service = self._get_service(interactive=interactive)
         body: dict[str, Any] = {
             "startDate": start_date,
             "endDate": end_date,
@@ -210,11 +237,12 @@ class GSCProvider:
         start_date: str | None = None,
         end_date: str | None = None,
         delay_seconds: float = 0.5,
+        force: bool = False,
     ) -> SyncResult:
-        """Fetch only unsynced finalized days and commit each day atomically."""
+        """Fetch unsynced (or all when force=True) finalized days and commit each day atomically."""
         s_date, e_date = date_window(days=days, start_date=start_date, end_date=end_date)
         all_days = iter_dates(s_date, e_date)
-        already_synced = db.get_synced_days(site_url, s_date, e_date)
+        already_synced = set() if force else db.get_synced_days(site_url, s_date, e_date)
         missing = [d for d in all_days if d not in already_synced]
 
         result = SyncResult(
@@ -266,6 +294,7 @@ class GSCProvider:
         dimension: str = "page",
         days: int = 28,
         limit: int = 25,
+        interactive: bool = True,
     ) -> dict[str, Any]:
         """Query 2026 GSC Generative AI (scope='generativeAi') or Multimodal (type='webMultimodal')."""
         s_date, e_date = date_window(days=days)
@@ -280,6 +309,7 @@ class GSCProvider:
             row_limit=min(max(limit, 1), 1000),
             search_type=search_type,
             scope=scope,
+            interactive=interactive,
         )
         parsed = [
             [

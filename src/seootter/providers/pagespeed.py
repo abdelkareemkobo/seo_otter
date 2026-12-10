@@ -92,7 +92,11 @@ def fetch_pagespeed(
 
     with httpx.Client(timeout=timeout) as client:
         resp = client.get(PAGESPEED_API_URL, params=params)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise RuntimeError(
+                f"PageSpeed Insights API failed with HTTP {resp.status_code} for {target}"
+                + (" (set PS_API_KEY to raise quota)" if resp.status_code == 429 and not api_key else "")
+            )
         payload = resp.json()
 
     return parse_pagespeed_response(target, payload, strategy=strategy)

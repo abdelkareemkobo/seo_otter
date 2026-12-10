@@ -611,6 +611,62 @@ def test_pagespeed_crux_inp_tracked_ignored_rising_yoy_and_links(tmp_path: Path)
     assert suggestions[0].anchor_query == "cheap running shoes"
 
 
+def test_sonnet_security_and_edge_case_regressions(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    from typer.testing import CliRunner
+
+    from seootter.adapters.web import validate_public_url
+    from seootter.analysis.geo import evaluate_geo_readiness
+    from seootter.cli import app
+    from seootter.providers.gsc import GSCProvider
+
+    # 1. Fresh-install `seootter init` must succeed without FileNotFoundError
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setattr("seootter.config.CONFIG_DIR", cfg_dir)
+    fresh_db = tmp_path / "fresh" / "seo.db"
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        [
+            "init",
+            "--non-interactive",
+            "--url",
+            "https://fresh.example.com",
+            "--name",
+            "Fresh",
+            "--db",
+            str(fresh_db),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert fresh_db.exists()
+
+    # 2. SSRF guard blocks localhost & private IPs
+    for bad_url in ("http://127.0.0.1:8080/admin", "http://localhost/secret", "http://169.254.169.254/latest"):
+        with pytest.raises(ValueError, match="Refusing"):
+            validate_public_url(bad_url)
+
+    # 3. Untrusted cwd token.pickle MUST be rejected (no pickle RCE)
+    untrusted_pickle = tmp_path / "evil.pickle"
+    untrusted_pickle.write_bytes(b"not-safe")
+    provider = GSCProvider(tmp_path / "secrets.json", untrusted_pickle)
+    with pytest.raises(ValueError, match="Refusing to unpickle"):
+        provider.get_credentials(interactive=False)
+
+    # 4. robots.txt UTF-8 BOM, `$` end anchor, and numeric JSON-LD @type
+    doc = parse_html_document(
+        "https://example.com/",
+        '<html><head><title>Home</title><script type="application/ld+json">{"@type": 123}</script></head><body><h1>Hi</h1></body></html>',
+    )
+    rep = evaluate_geo_readiness(
+        doc,
+        robots_txt="\ufeffUser-agent: OAI-SearchBot\nDisallow: /$\n",
+    )
+    bots = {b.bot: b.status for b in rep.bot_access}
+    assert bots["OAI-SearchBot"] == "blocked"
+
+
+
 
 
 

@@ -144,9 +144,10 @@ def sync(
     days: Annotated[int, typer.Option("--days", help="Finalized days back to sync")] = 30,
     start_date: Annotated[str | None, typer.Option("--start-date")] = None,
     end_date: Annotated[str | None, typer.Option("--end-date")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Refetch days even if already marked synced")] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     db: Annotated[str | None, typer.Option("--db")] = None,
-    token: Annotated[str | None, typer.Option("--token", help="Path to OAuth token.pickle")] = None,
+    token: Annotated[str | None, typer.Option("--token", help="Path to OAuth token.json")] = None,
     service_account: Annotated[str | None, typer.Option("--service-account", help="Google Service Account JSON for headless CI")] = None,
 ) -> None:
     """Incrementally sync missing finalized GSC days into local SQLite."""
@@ -161,7 +162,7 @@ def sync(
         service_account_path=settings.service_account_path,
     )
     result = provider.sync_missing_days(
-        database, prop, days=days, start_date=start_date, end_date=end_date
+        database, prop, days=days, start_date=start_date, end_date=end_date, force=force
     )
 
     if as_json:
@@ -200,7 +201,11 @@ def visibility(
     if live:
         s_date, e_date = date_window(days=days, start_date=start_date, end_date=end_date)
         p_start, p_end = previous_window(s_date, e_date)
-        provider = GSCProvider(settings.secrets_path, settings.token_path)
+        provider = GSCProvider(
+            settings.secrets_path,
+            settings.token_path,
+            service_account_path=settings.service_account_path,
+        )
         curr = provider.fetch_totals(prop, s_date, e_date)
         prev = provider.fetch_totals(prop, p_start, p_end)
     else:
@@ -231,12 +236,21 @@ def visibility(
     table.add_column("Metric", style="bold")
     table.add_column("Previous", justify="right")
     table.add_column("Current", justify="right")
-    table.add_column("Source", style="dim")
-    table.add_row("Clicks", f"{prev.clicks:,}", f"{curr.clicks:,}", curr.source)
-    table.add_row("Impressions", f"{prev.impressions:,}", f"{curr.impressions:,}", curr.source)
-    table.add_row("CTR", f"{prev.ctr * 100:.2f}%", f"{curr.ctr * 100:.2f}%", curr.source)
-    table.add_row("Avg Position", f"{prev.position:.2f}", f"{curr.position:.2f}", curr.source)
+    table.add_column("Sources (Prev / Curr)", style="dim")
+    src_note = curr.source if prev.source == curr.source else f"{prev.source} / {curr.source}"
+    table.add_row("Clicks", f"{prev.clicks:,}", f"{curr.clicks:,}", src_note)
+    table.add_row("Impressions", f"{prev.impressions:,}", f"{curr.impressions:,}", src_note)
+    table.add_row("CTR", f"{prev.ctr * 100:.2f}%", f"{curr.ctr * 100:.2f}%", src_note)
+    table.add_row("Avg Position", f"{prev.position:.2f}", f"{curr.position:.2f}", src_note)
     console.print(table)
+    if not live:
+        curr_days = len(database.get_synced_days(prop, s_date, e_date))
+        prev_days = len(database.get_synced_days(prop, p_start, p_end))
+        if prev_days < curr_days and prev_days < days:
+            console.print(
+                f"[yellow]Note:[/yellow] Previous window has {prev_days}/{days} synced days in ledger "
+                f"(sync `--days {days * 2}` for an apples-to-apples comparison)."
+            )
 
 
 @app.command()
@@ -558,7 +572,8 @@ def audit_site_cmd(
         for d in docs:
             candidates.extend(d.internal_link_targets)
             candidates.extend(d.external_link_targets)
-        link_statuses = ws.check_urls_status(candidates[:max_links], concurrency=max(concurrency, 12))
+        unique_candidates = list(dict.fromkeys(candidates))[:max_links]
+        link_statuses = ws.check_urls_status(unique_candidates, concurrency=max(concurrency, 12))
     summary = audit_site_documents(site_url, docs, link_statuses=link_statuses)
 
     if as_json:
@@ -681,24 +696,27 @@ def init(
                 k, v = line.split("=", 1)
                 existing[k.strip()] = v.strip()
 
-    db_target = db or existing.get("SEEOOTTER_DB_URL") or f"sqlite:///{DATA_DIR / 'seo.db'}"
-    existing["SEEOOTTER_DB_URL"] = db_target
+    db_target = db or existing.get("SEOOTTER_DB_URL") or existing.get("SEEOOTTER_DB_URL") or f"sqlite:///{DATA_DIR / 'seo.db'}"
+    existing["SEOOTTER_DB_URL"] = db_target
     if service_account:
-        existing["SEEOOTTER_SERVICE_ACCOUNT"] = service_account
+        existing["SEOOTTER_SERVICE_ACCOUNT"] = service_account
     if bing_api_key:
         existing["BING_WEBMASTER_API_KEY"] = bing_api_key
 
     env_file.write_text("\n".join(f"{k}={v}" for k, v in existing.items()) + "\n")
     env_file.chmod(0o600)
 
-    database = _load_db(db)
+    # Create DB explicitly on fresh install before doctor() verifies it
+    settings = Settings.load(db_path=db_target, allow_create_db=True)
+    database = Database(settings.db_path)
+    database.ensure_schema()
     if site_url:
         name = site_name or site_url.removeprefix("https://").removeprefix("http://").split("/")[0]
         saved = database.add_website(url=site_url, name=name, lang=lang)
         console.print(f"Registered site [bold]{saved.name}[/bold] (id={saved.id}, url={saved.url})")
 
     console.print(f"Saved config to [bold]{env_file}[/bold] (chmod 600).")
-    doctor(as_json=False, db=db)
+    doctor(as_json=False, db=str(settings.db_path))
 
 
 @app.command("index-check")
@@ -1083,11 +1101,13 @@ def rising(
         return
 
     if yoy_comp and yoy_comp.has_last_year_data:
+        cl_str = f"{yoy_comp.click_change_pct:+.1f}%" if yoy_comp.click_change_pct is not None else "n/a"
+        im_str = f"{yoy_comp.impression_change_pct:+.1f}%" if yoy_comp.impression_change_pct is not None else "n/a"
         console.print(
             f"[bold]YoY ({yoy_comp.current_window[0]}→{yoy_comp.current_window[1]} vs "
             f"{yoy_comp.last_year_window[0]}→{yoy_comp.last_year_window[1]}):[/bold] "
-            f"Clicks {yoy_comp.last_year.clicks:,} → {yoy_comp.current.clicks:,} ({yoy_comp.click_change_pct:+.1f}%) | "
-            f"Impr {yoy_comp.last_year.impressions:,} → {yoy_comp.current.impressions:,} ({yoy_comp.impression_change_pct:+.1f}%)"
+            f"Clicks {yoy_comp.last_year.clicks:,} → {yoy_comp.current.clicks:,} ({cl_str}) | "
+            f"Impr {yoy_comp.last_year.impressions:,} → {yoy_comp.current.impressions:,} ({im_str})"
         )
     table = Table(title=f"Rising Breakout Queries: {prop} ({window[0]} → {window[1]})")
     table.add_column("Query", style="bold")

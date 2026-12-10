@@ -79,7 +79,10 @@ class BingWebmasterProvider:
         url = f"{self.base_url}/{method}"
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.get(url, params={"siteUrl": site_url, "apikey": self.api_key})
-            resp.raise_for_status()
+            if resp.is_error:
+                raise RuntimeError(
+                    f"Bing Webmaster API {method} failed with HTTP {resp.status_code} for {site_url}"
+                )
             payload = resp.json()
         return list(payload.get("d", []))
 
