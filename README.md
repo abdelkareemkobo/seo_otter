@@ -42,7 +42,15 @@ seootter gaps example.com https://example.com/guide --days 28
 # Zero-config technical + e-commerce Product JSON-LD audit on any URL
 seootter audit https://example.com/products/item --json
 
-# Start MCP server over stdio
+# Bing Webmaster Tools sync & weekly stats (set BING_WEBMASTER_API_KEY)
+seootter bing sync example.com
+seootter bing stats example.com --json
+
+# IndexNow instant URL notification (CLI-only, with dry-run & preflight key check)
+seootter indexnow keygen
+seootter indexnow submit https://example.com/new-post --dry-run
+
+# Start read-only MCP server over stdio
 seootter mcp
 ```
 

@@ -25,6 +25,7 @@ from .analysis.search import (
 from .config import Settings
 from .db import Database
 from .models import VisibilityReport
+from .providers.bing import BingWebmasterProvider, IndexNowClient, generate_indexnow_key
 from .providers.gsc import GSCProvider, date_window, previous_window
 
 app = typer.Typer(
@@ -32,6 +33,10 @@ app = typer.Typer(
     help="Lean, local-first SEO intelligence CLI and MCP server for any website or store.",
     no_args_is_help=True,
 )
+bing_app = typer.Typer(help="Bing Webmaster Tools sync and weekly query/page analytics.", no_args_is_help=True)
+indexnow_app = typer.Typer(help="IndexNow instant URL submission (CLI-only, with dry-run & key verification).", no_args_is_help=True)
+app.add_typer(bing_app, name="bing")
+app.add_typer(indexnow_app, name="indexnow")
 console = Console()
 
 
@@ -453,3 +458,129 @@ def mcp(
 
     server = create_mcp_server(db_path=db)
     server.run(transport="stdio")
+
+
+# ── Bing Webmaster Tools subcommands ─────────────────────────────────────────
+
+
+@bing_app.command("sync")
+def bing_sync(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or https:// URL")],
+    api_key: Annotated[str | None, typer.Option("--api-key", help="Bing Webmaster API key")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Sync Bing Webmaster weekly query & page stats into separate SQLite tables."""
+    settings = Settings.load(db_path=db, bing_api_key=api_key)
+    if not settings.bing_api_key:
+        console.print("[red]Missing Bing Webmaster API key.[/red] Set BING_WEBMASTER_API_KEY or pass --api-key.")
+        raise typer.Exit(code=1)
+
+    database = Database(settings.db_path)
+    database.ensure_schema()
+    bing_url = database.resolve_bing_site_url(site)
+    provider = BingWebmasterProvider(settings.bing_api_key)
+    result = provider.sync(database, bing_url)
+
+    if as_json:
+        _emit_json(result)
+        return
+    console.print(
+        f"[bold]{result.site_url}[/bold]: synced [green]{result.query_rows:,}[/green] Bing query rows "
+        f"and [green]{result.page_rows:,}[/green] page rows ({result.min_date} → {result.max_date})."
+    )
+
+
+@bing_app.command("stats")
+def bing_stats(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or https:// URL")],
+    start_date: Annotated[str | None, typer.Option("--start-date")] = None,
+    end_date: Annotated[str | None, typer.Option("--end-date")] = None,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Show stored Bing Webmaster weekly query & page stats from local SQLite."""
+    database = _load_db(db)
+    bing_url = database.resolve_bing_site_url(site)
+    overview = database.get_bing_overview(bing_url, start_date=start_date, end_date=end_date, limit=limit)
+
+    if as_json:
+        _emit_json(overview)
+        return
+
+    if not overview.start_date:
+        console.print(f"No Bing data stored for [bold]{bing_url}[/bold]. Run `seootter bing sync {site}` first.")
+        return
+
+    console.print(
+        f"[bold]{overview.site_url}[/bold] ({overview.start_date} → {overview.end_date}) — "
+        f"Clicks: {overview.total_clicks:,} | Impressions: {overview.total_impressions:,}"
+    )
+    table = Table(title="Top Bing Queries")
+    table.add_column("Query", style="bold")
+    table.add_column("Impr", justify="right")
+    table.add_column("Clicks", justify="right")
+    table.add_column("CTR", justify="right")
+    table.add_column("Avg Pos", justify="right")
+    for q in overview.top_queries:
+        table.add_row(q.query, f"{q.impressions:,}", f"{q.clicks:,}", f"{q.ctr * 100:.1f}%", f"{q.position:.1f}")
+    console.print(table)
+
+
+# ── IndexNow subcommands (CLI-only, never exposed in MCP) ────────────────────
+
+
+@indexnow_app.command("keygen")
+def indexnow_keygen() -> None:
+    """Generate a valid 32-char IndexNow key and print hosting instructions."""
+    key = generate_indexnow_key()
+    console.print(f"Key: [bold green]{key}[/bold green]")
+    console.print(f"1. Host a plain text file at https://yourdomain.com/{key}.txt containing only: {key}")
+    console.print(f"2. Export INDEXNOW_API_KEY={key} in ~/.config/seootter/.env")
+
+
+@indexnow_app.command("submit")
+def indexnow_submit(
+    urls_arg: Annotated[list[str] | None, typer.Argument(help="One or more URLs to notify IndexNow")] = None,
+    from_sitemap: Annotated[str | None, typer.Option("--from-sitemap", help="Discover URLs from a site or sitemap.xml")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="Max URLs when using --from-sitemap")] = 100,
+    key: Annotated[str | None, typer.Option("--key", help="IndexNow key (or set INDEXNOW_API_KEY)")] = None,
+    key_location: Annotated[str | None, typer.Option("--key-location", help="Custom URL to hosted key .txt file")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Preview payload without sending HTTP POST")] = False,
+    verify_key: Annotated[bool, typer.Option("--verify-key/--no-verify-key", help="Verify hosted key file before submitting")] = True,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Submit updated URLs to IndexNow (Bing, Yandex, Naver, Seznam) with preflight key verification."""
+    settings = Settings.load(indexnow_key=key)
+    if not settings.indexnow_key:
+        console.print("[red]Missing IndexNow key.[/red] Run `seootter indexnow keygen` or set INDEXNOW_API_KEY.")
+        raise typer.Exit(code=1)
+
+    target_urls: list[str] = list(urls_arg or [])
+    if from_sitemap:
+        target_urls.extend(get_source("web").list_urls(from_sitemap, limit=limit))
+
+    client = IndexNowClient()
+    result = client.submit(
+        target_urls,
+        settings.indexnow_key,
+        key_location=key_location,
+        dry_run=dry_run,
+        verify_key=verify_key,
+    )
+
+    if as_json:
+        _emit_json(result)
+    else:
+        status_tag = "[green]OK[/green]" if result.ok else "[red]FAILED[/red]"
+        console.print(f"{status_tag} ({result.host}): {result.message}")
+        console.print(f"Key file: {result.key_location}")
+        if dry_run:
+            for u in result.urls[:10]:
+                console.print(f"  - {u}")
+            if len(result.urls) > 10:
+                console.print(f"  ... and {len(result.urls) - 10} more")
+
+    if not result.ok:
+        raise typer.Exit(code=1)

@@ -98,11 +98,25 @@ def resolve_token_path(explicit: str | Path | None = None) -> Path:
     return CONFIG_DIR / "token.pickle"
 
 
+def resolve_bing_api_key(explicit: str | None = None) -> str | None:
+    """Resolve Bing Webmaster Tools API key from CLI arg or BING_WEBMASTER_API_KEY."""
+    _load_env()
+    return explicit or os.getenv("BING_WEBMASTER_API_KEY")
+
+
+def resolve_indexnow_key(explicit: str | None = None) -> str | None:
+    """Resolve IndexNow key from CLI arg or INDEXNOW_API_KEY."""
+    _load_env()
+    return explicit or os.getenv("INDEXNOW_API_KEY")
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: Path
     secrets_path: Path
     token_path: Path
+    bing_api_key: str | None = None
+    indexnow_key: str | None = None
 
     @classmethod
     def load(
@@ -110,9 +124,13 @@ class Settings:
         db_path: str | Path | None = None,
         secrets_path: str | Path | None = None,
         token_path: str | Path | None = None,
+        bing_api_key: str | None = None,
+        indexnow_key: str | None = None,
     ) -> Settings:
         return cls(
             db_path=resolve_db_path(db_path),
             secrets_path=resolve_secrets_path(secrets_path),
             token_path=resolve_token_path(token_path),
+            bing_api_key=resolve_bing_api_key(bing_api_key),
+            indexnow_key=resolve_indexnow_key(indexnow_key),
         )

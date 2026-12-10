@@ -174,3 +174,53 @@ class VisibilityReport(BaseModel):
     previous: PropertyTotal
     top_queries: list[QueryMetric] = Field(default_factory=list)
     top_pages: list[PageMetric] = Field(default_factory=list)
+
+
+class BingQueryStat(BaseModel):
+    date: str
+    query: str
+    clicks: int
+    impressions: int
+    avg_click_position: float | None = None
+    avg_impression_position: float | None = None
+
+
+class BingPageStat(BaseModel):
+    date: str
+    page: str
+    clicks: int
+    impressions: int
+    avg_click_position: float | None = None
+    avg_impression_position: float | None = None
+
+
+class BingSyncResult(BaseModel):
+    site_url: str
+    query_rows: int = 0
+    page_rows: int = 0
+    min_date: str | None = None
+    max_date: str | None = None
+
+
+class BingOverview(BaseModel):
+    site_url: str
+    start_date: str | None = None
+    end_date: str | None = None
+    total_clicks: int = 0
+    total_impressions: int = 0
+    top_queries: list[QueryMetric] = Field(default_factory=list)
+    top_pages: list[PageMetric] = Field(default_factory=list)
+
+
+class IndexNowResult(BaseModel):
+    host: str
+    key_location: str
+    endpoint: str
+    submitted_count: int
+    dry_run: bool = False
+    key_verified: bool | None = None
+    status_code: int | None = None
+    ok: bool = True
+    message: str = ""
+    urls: list[str] = Field(default_factory=list)
+

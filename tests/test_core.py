@@ -165,8 +165,97 @@ def test_mcp_server_registers_tools(tmp_path: Path) -> None:
 
     db = _seed_db(tmp_path)
     server = create_mcp_server(db_path=str(db.path))
-    tools = [t.name for t in server._tool_manager.list_tools()]
-    assert {"list_websites", "get_visibility", "quick_wins", "aio_ctr_drops", "audit_url"}.issubset(
-        set(tools)
+    tools = {t.name for t in server._tool_manager.list_tools()}
+    assert {
+        "list_websites",
+        "get_visibility",
+        "quick_wins",
+        "aio_ctr_drops",
+        "audit_url",
+        "bing_overview",
+    }.issubset(tools)
+    # IndexNow must stay CLI-only (MCP stays strictly read-only)
+    assert all("indexnow" not in name for name in tools)
+
+
+def test_bing_provider_parsing_and_storage(tmp_path: Path, monkeypatch) -> None:
+    from seootter.providers.bing import BingWebmasterProvider, clean_bing_position, parse_ms_date
+
+    assert parse_ms_date("/Date(1727740800000-0700)/") == "2024-10-01"
+    assert clean_bing_position(-1) is None
+    assert clean_bing_position(4.567) == 4.57
+
+    db = Database(tmp_path / "bing.db")
+    db.ensure_schema()
+    db.add_website("https://store.example.com", "Store", lang="en")
+
+    provider = BingWebmasterProvider(api_key="test-key")
+
+    def fake_get(self, method: str, site_url: str) -> list[dict]:
+        if method == "GetQueryStats":
+            return [
+                {
+                    "Date": "/Date(1759276800000-0700)/",
+                    "Query": "organic whey protein",
+                    "Clicks": 14,
+                    "Impressions": 320,
+                    "AvgClickPosition": 3.4,
+                    "AvgImpressionPosition": 5.2,
+                },
+                {
+                    "Date": "/Date(1759276800000-0700)/",
+                    "Query": "whey protein price",
+                    "Clicks": 0,
+                    "Impressions": 90,
+                    "AvgClickPosition": -1,
+                    "AvgImpressionPosition": 11.5,
+                },
+            ]
+        return [
+            {
+                "Date": "/Date(1759276800000-0700)/",
+                "Query": "https://store.example.com/products/whey",
+                "Clicks": 14,
+                "Impressions": 410,
+                "AvgClickPosition": 3.4,
+                "AvgImpressionPosition": 6.6,
+            }
+        ]
+
+    monkeypatch.setattr(BingWebmasterProvider, "_get", fake_get)
+
+    sync_res = provider.sync(db, "store.example.com")
+    assert sync_res.site_url == "https://store.example.com/"
+    assert sync_res.query_rows == 2
+    assert sync_res.page_rows == 1
+
+    overview = db.get_bing_overview("https://store.example.com/")
+    assert overview.total_clicks == 14
+    assert overview.total_impressions == 410
+    assert overview.top_queries[0].query == "organic whey protein"
+    assert overview.top_pages[0].page == "https://store.example.com/products/whey"
+
+
+def test_indexnow_dry_run_and_validation() -> None:
+    import pytest
+
+    from seootter.providers.bing import IndexNowClient, generate_indexnow_key
+
+    key = generate_indexnow_key()
+    assert len(key) == 32
+
+    client = IndexNowClient()
+    res = client.submit(
+        ["https://example.com/a", "https://example.com/b", "https://example.com/a"],
+        key=key,
+        dry_run=True,
     )
+    assert res.ok is True
+    assert res.dry_run is True
+    assert res.submitted_count == 2
+    assert res.key_location == f"https://example.com/{key}.txt"
+
+    with pytest.raises(ValueError, match="share host"):
+        client.submit(["https://example.com/a", "https://other.com/b"], key=key, dry_run=True)
+
 

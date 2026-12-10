@@ -174,4 +174,15 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         """Discover canonical page URLs from robots.txt and XML sitemaps for any website."""
         return get_source("web").list_urls(site_url, limit=limit)
 
+    @mcp.tool()
+    def bing_overview(
+        site: str, start_date: str | None = None, end_date: str | None = None, limit: int = 20
+    ) -> dict[str, Any]:
+        """Read-only overview of locally synced Bing Webmaster weekly query & page stats."""
+        db = _db()
+        bing_url = db.resolve_bing_site_url(site)
+        return db.get_bing_overview(
+            bing_url, start_date=start_date, end_date=end_date, limit=limit
+        ).model_dump()
+
     return mcp
