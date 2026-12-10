@@ -301,3 +301,42 @@ class DoctorReport(BaseModel):
     mcp_configs: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class BotAccessRule(BaseModel):
+    bot: str
+    purpose: str
+    status: Literal["allowed", "blocked", "partial"]
+    matched_rule: str | None = None
+
+
+class GeoReadinessReport(BaseModel):
+    url: str
+    origin: str
+    robots_txt_found: bool
+    bot_access: list[BotAccessRule] = Field(default_factory=list)
+    llms_txt_found: bool = False
+    llms_txt_bytes: int = 0
+    llms_full_txt_found: bool = False
+    has_organization_same_as: bool = False
+    has_faq_or_qa_schema: bool = False
+    has_article_or_product_schema: bool = False
+    snippet_restricted: bool = False
+    h2_count: int = 0
+    word_count: int = 0
+    findings: list[AuditIssue] = Field(default_factory=list)
+
+
+class AnomalyAlert(BaseModel):
+    site_url: str
+    severity: Literal["critical", "warning", "info"]
+    code: str
+    message: str
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class DigestReport(BaseModel):
+    window_days: int
+    sites_scanned: int
+    alerts: list[AnomalyAlert] = Field(default_factory=list)
+
+
+

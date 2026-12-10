@@ -183,6 +183,8 @@ def test_mcp_server_registers_tools(tmp_path: Path) -> None:
         "bing_overview",
         "index_report",
         "compare_engines",
+        "geo_check",
+        "anomaly_digest",
     }.issubset(tools)
     # IndexNow must stay CLI-only (MCP stays strictly read-only)
     assert all("indexnow" not in name for name in tools)
@@ -390,6 +392,79 @@ def test_composable_query_search_and_readonly_sql_safety(tmp_path: Path) -> None
     ):
         with pytest.raises(ValueError):
             db.run_readonly_sql(bad_sql)
+
+
+def test_geo_readiness_robots_and_llms_spa_guard() -> None:
+    from seootter.analysis.geo import evaluate_geo_readiness
+
+    html = """
+    <html>
+      <head>
+        <title>GPU Pricing Guide 2026</title>
+        <script type="application/ld+json">
+          {"@type": "Organization", "name": "GPUvec", "url": "https://gpuvec.com", "sameAs": ["https://github.com/gpuvec"]}
+        </script>
+      </head>
+      <body>
+        <h1>GPU Pricing</h1><h2>H100 Rates</h2><h2>A100 Rates</h2>
+        <p>Detailed benchmark and pricing breakdown for cloud GPUs across providers.</p>
+      </body>
+    </html>
+    """
+    doc = parse_html_document("https://gpuvec.com/pricing", html)
+    robots = """
+    User-agent: *
+    Allow: /
+
+    User-agent: OAI-SearchBot
+    Disallow: /
+    """
+    # Simulate an SPA 200 HTML fallback for /llms.txt (must NOT be counted as a valid llms.txt)
+    fake_llms = "<!DOCTYPE html><html><body>Not found</body></html>"
+
+    rep = evaluate_geo_readiness(doc, robots_txt=robots, llms_txt=fake_llms)
+    bots = {b.bot: b.status for b in rep.bot_access}
+    assert bots["OAI-SearchBot"] == "blocked"
+    assert bots["Googlebot"] == "allowed"
+    assert rep.llms_txt_found is False
+    assert rep.has_organization_same_as is True
+    codes = {f.code for f in rep.findings}
+    assert "ai_search_crawler_blocked" in codes
+    assert "missing_llms_txt" in codes
+
+
+def test_anomaly_digest_detects_cliff_and_stale_sync(tmp_path: Path) -> None:
+    from datetime import date
+
+    from seootter.analysis.digest import build_anomaly_digest
+
+    db = _seed_db(tmp_path)
+    # Seed a sharp 1-day cliff on 2026-10-03 vs 2026-10-02 (1200 -> 200 impressions)
+    db.store_gsc_day(
+        "sc-domain:example.com",
+        "2026-10-03",
+        rows=[
+            {
+                "keys": ["best running shoes", "https://example.com/shoes", "usa", "mobile"],
+                "clicks": 2,
+                "impressions": 200,
+                "ctr": 0.01,
+                "position": 18.0,
+            }
+        ],
+        totals={"clicks": 2, "impressions": 200, "ctr": 0.01, "position": 18.0},
+    )
+
+    rep = build_anomaly_digest(
+        db, days=1, cliff_drop_pct=35.0, min_baseline_impressions=300, today=date(2026, 10, 20)
+    )
+    assert rep.sites_scanned == 1
+    codes = {a.code for a in rep.alerts}
+    assert "stale_gsc_sync" in codes
+    assert "impression_cliff" in codes
+    assert "click_cliff" in codes
+    assert "rank_collapse" in codes
+
 
 
 

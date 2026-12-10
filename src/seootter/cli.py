@@ -14,7 +14,9 @@ from . import __version__
 from .adapters import discover_adapters, get_source
 from .adapters.web import WebSource
 from .analysis.audit import audit_page, audit_site_documents
+from .analysis.digest import build_anomaly_digest
 from .analysis.gaps import find_content_gaps
+from .analysis.geo import run_geo_check
 from .analysis.search import (
     compare_google_vs_bing,
     get_aio_drops,
@@ -737,6 +739,84 @@ def sql_cmd(
         table.add_column(str(col), overflow="fold")
     for row in res["rows"]:  # type: ignore[union-attr]
         table.add_row(*("" if v is None else str(v) for v in row))
+    console.print(table)
+
+
+@app.command("geo-check")
+def geo_check_cmd(
+    url: Annotated[str, typer.Argument(help="Live URL to check for 2026 AI Search / GEO readiness")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Audit 2026 AI Search / GEO readiness (robots.txt AI bots, llms.txt, schema & extractability)."""
+    report = run_geo_check(url)
+    if as_json:
+        _emit_json(report)
+        return
+
+    console.print(
+        f"[bold]{report.url}[/bold] | robots.txt: {'yes' if report.robots_txt_found else 'no'} | "
+        f"llms.txt: {'yes (' + str(report.llms_txt_bytes) + ' B)' if report.llms_txt_found else 'no'} | "
+        f"words: {report.word_count} | H2s: {report.h2_count}"
+    )
+    bot_table = Table(title="AI Crawler Access (robots.txt)")
+    bot_table.add_column("Bot", style="bold")
+    bot_table.add_column("Purpose")
+    bot_table.add_column("Status")
+    bot_table.add_column("Rule", style="dim")
+    status_colors = {"allowed": "green", "partial": "yellow", "blocked": "red"}
+    for b in report.bot_access:
+        c = status_colors[b.status]
+        bot_table.add_row(b.bot, b.purpose, f"[{c}]{b.status}[/{c}]", b.matched_rule or "default")
+    console.print(bot_table)
+
+    if report.findings:
+        f_table = Table(title="GEO Findings")
+        f_table.add_column("Severity", style="bold")
+        f_table.add_column("Code")
+        f_table.add_column("Message")
+        colors = {"error": "red", "warning": "yellow", "info": "cyan"}
+        for f in report.findings:
+            c = colors[f.severity]
+            f_table.add_row(f"[{c}]{f.severity}[/{c}]", f.code, f.message)
+        console.print(f_table)
+
+
+@app.command()
+def digest(
+    site: Annotated[str | None, typer.Option("--site", "-s", help="Scan one site (omit to scan all registered sites)")] = None,
+    days: Annotated[int, typer.Option("--days", help="Comparison window in days")] = 14,
+    cliff_drop: Annotated[float, typer.Option("--cliff-drop", help="Minimum % drop to trigger a cliff alert")] = 35.0,
+    fmt: Annotated[str, typer.Option("--format", "-f", help="table|compact|json")] = "table",
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Scan one or all sites in seo.db and surface only actionable SEO anomalies."""
+    database = _load_db(db)
+    report = build_anomaly_digest(database, site=site, days=days, cliff_drop_pct=cliff_drop)
+
+    if fmt == "compact":
+        typer.echo(dumps_compact_json(report))
+        return
+    if fmt == "json":
+        _emit_json(report)
+        return
+
+    console.print(
+        f"[bold]SEO Anomaly Digest[/bold] — scanned {report.sites_scanned} site(s) "
+        f"({report.window_days}d window) | {len(report.alerts)} alert(s)"
+    )
+    if not report.alerts:
+        console.print("[green]All clear — no critical drops, rank collapses, or stale syncs detected.[/green]")
+        return
+
+    table = Table(title="Actionable Alerts")
+    table.add_column("Severity", style="bold")
+    table.add_column("Site")
+    table.add_column("Code")
+    table.add_column("Message", overflow="fold")
+    colors = {"critical": "red", "warning": "yellow", "info": "cyan"}
+    for alert in report.alerts:
+        c = colors[alert.severity]
+        table.add_row(f"[{c}]{alert.severity}[/{c}]", alert.site_url, alert.code, alert.message)
     console.print(table)
 
 

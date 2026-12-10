@@ -42,9 +42,13 @@ seootter aio-drops example.com --days 28
 # Spot real unanswered queries on any live page
 seootter gaps example.com https://example.com/guide --days 28
 
-# Zero-config single-URL or async site-wide sitemap audit
+# Zero-config single-URL, async site-wide, or 2026 AI Search / GEO audit
 seootter audit https://example.com/products/item --json
 seootter audit-site https://example.com --limit 50
+seootter geo-check https://example.com
+
+# Portfolio-wide SEO anomaly digest (traffic cliffs, rank drops, AIO CTR drops, stale syncs)
+seootter digest --days 14
 
 # GSC URL Inspection & stored index coverage report
 seootter index-check example.com https://example.com/guide

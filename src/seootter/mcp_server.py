@@ -18,7 +18,9 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
 from .adapters import get_source
 from .adapters.web import WebSource
 from .analysis.audit import audit_page, audit_site_documents
+from .analysis.digest import build_anomaly_digest
 from .analysis.gaps import find_content_gaps
+from .analysis.geo import run_geo_check
 from .analysis.search import (
     compare_google_vs_bing,
     get_aio_drops,
@@ -372,5 +374,37 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
     def discover_urls(site_url: str, limit: int = 100) -> list[str]:
         """Discover canonical page URLs from robots.txt and XML sitemaps for any website."""
         return get_source("web").list_urls(site_url, limit=limit)
+
+    @mcp.tool()
+    def geo_check(url: str) -> dict[str, Any]:
+        """Audit 2026 AI Search / GEO readiness (AI bot robots.txt rules, llms.txt, entity schema)."""
+        rep = run_geo_check(url)
+        return {
+            "url": rep.url,
+            "robots_txt": rep.robots_txt_found,
+            "llms_txt": rep.llms_txt_found,
+            "llms_bytes": rep.llms_txt_bytes,
+            "entity_same_as": rep.has_organization_same_as,
+            "faq_schema": rep.has_faq_or_qa_schema,
+            "snippet_restricted": rep.snippet_restricted,
+            "words": rep.word_count,
+            "h2s": rep.h2_count,
+            "bots": [[b.bot, b.status, b.matched_rule] for b in rep.bot_access],
+            "findings": [[f.severity, f.code, f.message] for f in rep.findings],
+        }
+
+    @mcp.tool()
+    def anomaly_digest(
+        site: str | None = None, days: int = 14, cliff_drop_pct: float = 35.0
+    ) -> dict[str, Any]:
+        """Scan one or all sites in seo.db for traffic cliffs, rank drops, AIO CTR drops, and stale syncs."""
+        db = _db()
+        rep = build_anomaly_digest(db, site=site, days=days, cliff_drop_pct=cliff_drop_pct)
+        return {
+            "window_days": rep.window_days,
+            "sites_scanned": rep.sites_scanned,
+            "columns": ["severity", "site_url", "code", "message"],
+            "alerts": [[a.severity, a.site_url, a.code, a.message] for a in rep.alerts],
+        }
 
     return mcp
