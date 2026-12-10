@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -230,3 +231,32 @@ class WebSource:
             final_url=str(resp.url),
             source=self.name,
         )
+
+    async def _fetch_many_async(self, urls: list[str], *, concurrency: int = 8) -> list[PageDocument]:
+        sem = asyncio.Semaphore(max(1, concurrency))
+
+        async def _one(client: httpx.AsyncClient, raw_url: str) -> PageDocument:
+            target = raw_url if "://" in raw_url else f"https://{raw_url}"
+            async with sem:
+                try:
+                    resp = await client.get(target)
+                    return parse_html_document(
+                        target,
+                        resp.text,
+                        status_code=resp.status_code,
+                        final_url=str(resp.url),
+                        source=self.name,
+                    )
+                except httpx.HTTPError:
+                    return PageDocument(url=target, status_code=599, final_url=target, source=self.name)
+
+        async with httpx.AsyncClient(
+            timeout=self.timeout, headers=self.headers, follow_redirects=True
+        ) as client:
+            return list(await asyncio.gather(*(_one(client, u) for u in urls)))
+
+    def fetch_pages(self, urls: list[str], *, concurrency: int = 8) -> list[PageDocument]:
+        """Fetch multiple URLs concurrently using httpx.AsyncClient."""
+        if not urls:
+            return []
+        return asyncio.run(self._fetch_many_async(urls, concurrency=concurrency))

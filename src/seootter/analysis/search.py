@@ -9,6 +9,8 @@ from ..models import (
     AioDrop,
     CannibalizedPage,
     CannibalizedQuery,
+    EngineComparison,
+    EngineQueryRow,
     PageMetric,
     PropertyTotal,
     QueryMetric,
@@ -415,3 +417,88 @@ def get_cannibalization(
 
     results.sort(key=lambda c: c.total_impressions, reverse=True)
     return results[:limit]
+
+
+def compare_google_vs_bing(
+    db: Database,
+    gsc_site_url: str,
+    bing_site_url: str,
+    *,
+    days: int = 90,
+    limit: int = 15,
+) -> EngineComparison:
+    """Compare Google Search Console vs Bing Webmaster (ChatGPT Search) queries side by side."""
+    g_start, g_end = resolve_analysis_window(db, gsc_site_url, days=days)
+    g_totals = get_stored_totals(db, gsc_site_url, g_start, g_end)
+    g_queries = get_top_queries(db, gsc_site_url, g_start, g_end, sort_by="impressions", limit=500)
+
+    b_min, b_max = db.get_bing_date_bounds(bing_site_url)
+    if b_max:
+        b_anchor = date.fromisoformat(b_max)
+        b_start = max(
+            date.fromisoformat(b_min) if b_min else b_anchor,
+            b_anchor - timedelta(days=days - 1),
+        ).isoformat()
+        b_end = b_max
+    else:
+        b_start, b_end = g_start, g_end
+
+    b_overview = db.get_bing_overview(bing_site_url, start_date=b_start, end_date=b_end, limit=500)
+
+    merged: dict[str, EngineQueryRow] = {}
+    for q in g_queries:
+        key = q.query.strip().lower()
+        merged[key] = EngineQueryRow(
+            query=q.query,
+            google_impressions=q.impressions,
+            google_clicks=q.clicks,
+            google_position=q.position,
+        )
+
+    for q in b_overview.top_queries:
+        key = q.query.strip().lower()
+        row = merged.get(key)
+        if row is None:
+            merged[key] = EngineQueryRow(
+                query=q.query,
+                bing_impressions=q.impressions,
+                bing_clicks=q.clicks,
+                bing_position=q.position,
+            )
+        else:
+            row.bing_impressions = q.impressions
+            row.bing_clicks = q.clicks
+            row.bing_position = q.position
+
+    all_rows = list(merged.values())
+
+    bing_strong = [
+        r
+        for r in all_rows
+        if r.bing_impressions > 0 and (r.google_impressions == 0 or (r.google_position or 99) > 25)
+    ]
+    bing_strong.sort(key=lambda r: (r.bing_impressions, r.bing_clicks), reverse=True)
+
+    google_strong = [
+        r
+        for r in all_rows
+        if r.google_impressions > 0 and (r.bing_impressions == 0 or (r.bing_position or 99) > 25)
+    ]
+    google_strong.sort(key=lambda r: (r.google_impressions, r.google_clicks), reverse=True)
+
+    shared = [r for r in all_rows if r.google_impressions > 0 and r.bing_impressions > 0]
+    shared.sort(key=lambda r: r.google_impressions + r.bing_impressions, reverse=True)
+
+    return EngineComparison(
+        gsc_site_url=gsc_site_url,
+        bing_site_url=bing_site_url,
+        google_window=[g_start, g_end],
+        bing_window=[b_start, b_end],
+        google_clicks=g_totals.clicks,
+        google_impressions=g_totals.impressions,
+        bing_clicks=b_overview.total_clicks,
+        bing_impressions=b_overview.total_impressions,
+        bing_strong_google_weak=bing_strong[:limit],
+        google_strong_bing_weak=google_strong[:limit],
+        shared_queries=shared[:limit],
+    )

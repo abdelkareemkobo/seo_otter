@@ -10,9 +10,11 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer
 
 from .adapters import get_source
-from .analysis.audit import audit_page
+from .adapters.web import WebSource
+from .analysis.audit import audit_page, audit_site_documents
 from .analysis.gaps import find_content_gaps
 from .analysis.search import (
+    compare_google_vs_bing,
     get_aio_drops,
     get_cannibalization,
     get_quick_wins,
@@ -184,5 +186,36 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         return db.get_bing_overview(
             bing_url, start_date=start_date, end_date=end_date, limit=limit
         ).model_dump()
+
+    @mcp.tool()
+    def audit_site(site_url: str, limit: int = 30, concurrency: int = 8) -> dict[str, Any]:
+        """Concurrently crawl sitemap URLs to spot 4xx/5xx errors, noindex leaks, and duplicate titles."""
+        ws = WebSource()
+        urls = ws.list_urls(site_url, limit=limit)
+        docs = ws.fetch_pages(urls, concurrency=concurrency)
+        summary = audit_site_documents(site_url, docs)
+        # Keep MCP payload compact by omitting full per-page issue arrays when summary suffices
+        data = summary.model_dump()
+        data["pages"] = [
+            {"url": p.url, "status_code": p.status_code, "issue_codes": [i.code for i in p.issues]}
+            for p in summary.pages
+            if p.issues or p.status_code >= 400
+        ]
+        return data
+
+    @mcp.tool()
+    def index_report(site: str, limit: int = 20) -> dict[str, Any]:
+        """Summarize stored Google Search Console URL indexing verdicts and non-indexed pages."""
+        db = _db()
+        prop = db.resolve_site_url(site)
+        return db.get_index_report(prop, sample_limit=limit).model_dump()
+
+    @mcp.tool()
+    def compare_engines(site: str, days: int = 90, limit: int = 15) -> dict[str, Any]:
+        """Compare Google Search Console vs Bing Webmaster (ChatGPT Search) queries side by side."""
+        db = _db()
+        gsc_prop = db.resolve_site_url(site)
+        bing_url = db.resolve_bing_site_url(site)
+        return compare_google_vs_bing(db, gsc_prop, bing_url, days=days, limit=limit).model_dump()
 
     return mcp

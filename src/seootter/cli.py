@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from typing import Annotated, Any
 
 import typer
@@ -11,9 +12,11 @@ from rich.table import Table
 
 from . import __version__
 from .adapters import discover_adapters, get_source
-from .analysis.audit import audit_page
+from .adapters.web import WebSource
+from .analysis.audit import audit_page, audit_site_documents
 from .analysis.gaps import find_content_gaps
 from .analysis.search import (
+    compare_google_vs_bing,
     get_aio_drops,
     get_cannibalization,
     get_quick_wins,
@@ -24,7 +27,7 @@ from .analysis.search import (
 )
 from .config import Settings
 from .db import Database
-from .models import VisibilityReport
+from .models import DoctorReport, VisibilityReport
 from .providers.bing import BingWebmasterProvider, IndexNowClient, generate_indexnow_key
 from .providers.gsc import GSCProvider, date_window, previous_window
 
@@ -447,6 +450,202 @@ def adapters(
         return
     for name, target in sorted(found.items()):
         console.print(f"[bold]{name}[/bold] -> {target}")
+
+
+@app.command()
+def doctor(
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Verify local DB, Google/Bing/IndexNow setup, installed plugins, and print MCP configs."""
+    settings = Settings.load(db_path=db)
+    db_exists = settings.db_path.exists()
+    counts = {"websites": 0, "gsc_rows": 0, "bing_query_rows": 0}
+    if db_exists:
+        database = Database(settings.db_path)
+        database.ensure_schema()
+        counts = database.get_table_counts()
+
+    bin_path = shutil.which("seootter") or "seootter"
+    mcp_configs = {
+        "claude_cursor_antigravity": {
+            "mcpServers": {"seootter": {"command": bin_path, "args": ["mcp"]}}
+        },
+        "opencode": {
+            "mcp": {"seootter": {"type": "local", "command": [bin_path, "mcp"], "enabled": True}}
+        },
+    }
+    report = DoctorReport(
+        version=__version__,
+        db_path=str(settings.db_path),
+        db_exists=db_exists,
+        websites_count=counts["websites"],
+        gsc_rows=counts["gsc_rows"],
+        bing_query_rows=counts["bing_query_rows"],
+        google_secrets_exists=settings.secrets_path.exists(),
+        google_token_exists=settings.token_path.exists(),
+        bing_api_key_set=bool(settings.bing_api_key),
+        indexnow_key_set=bool(settings.indexnow_key),
+        adapters={k: f"{v.__module__}.{v.__qualname__}" for k, v in discover_adapters().items()},
+        mcp_configs=mcp_configs,
+    )
+
+    if as_json:
+        _emit_json(report)
+        return
+
+    table = Table(title=f"seootter doctor (v{report.version})")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Detail")
+    ok = "[green]OK[/green]"
+    miss = "[yellow]MISSING[/yellow]"
+    table.add_row("Database", ok if report.db_exists else miss, f"{report.db_path} ({report.websites_count} sites, {report.gsc_rows:,} GSC rows, {report.bing_query_rows:,} Bing rows)")
+    table.add_row("Google OAuth Secrets", ok if report.google_secrets_exists else miss, str(settings.secrets_path))
+    table.add_row("Google OAuth Token", ok if report.google_token_exists else miss, str(settings.token_path))
+    table.add_row("Bing Webmaster Key", ok if report.bing_api_key_set else miss, "BING_WEBMASTER_API_KEY")
+    table.add_row("IndexNow Key", ok if report.indexnow_key_set else miss, "INDEXNOW_API_KEY")
+    table.add_row("Adapters", ok, ", ".join(sorted(report.adapters)) or "web")
+    console.print(table)
+    console.print("\n[bold]MCP Config (Claude Code / Antigravity / Cursor):[/bold]")
+    typer.echo(json.dumps(mcp_configs["claude_cursor_antigravity"], indent=2))
+
+
+@app.command("audit-site")
+def audit_site_cmd(
+    site_url: Annotated[str, typer.Argument(help="Website root URL or sitemap.xml URL")],
+    limit: Annotated[int, typer.Option("--limit", help="Max sitemap URLs to crawl")] = 30,
+    concurrency: Annotated[int, typer.Option("--concurrency", help="Concurrent HTTP requests")] = 8,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Concurrently audit a site's sitemap for 4xx/5xx, noindex leaks, and duplicate metadata."""
+    ws = WebSource()
+    found_urls = ws.list_urls(site_url, limit=limit)
+    docs = ws.fetch_pages(found_urls, concurrency=concurrency)
+    summary = audit_site_documents(site_url, docs)
+
+    if as_json:
+        _emit_json(summary)
+        return
+
+    console.print(
+        f"[bold]{summary.site_url}[/bold] — audited {summary.pages_audited} pages | "
+        f"HTTP errors: [red]{len(summary.http_errors)}[/red] | "
+        f"noindex in sitemap: [yellow]{len(summary.noindex_in_sitemap)}[/yellow] | "
+        f"dup titles: {len(summary.duplicate_titles)} | dup descs: {len(summary.duplicate_descriptions)}"
+    )
+    if summary.issue_counts:
+        table = Table(title="Site-Wide Issue Counts")
+        table.add_column("Issue Code", style="bold")
+        table.add_column("Pages", justify="right")
+        for code, cnt in summary.issue_counts.items():
+            table.add_row(code, str(cnt))
+        console.print(table)
+    if summary.noindex_in_sitemap:
+        console.print("[yellow]Noindex URLs found in sitemap.xml:[/yellow]")
+        for u in summary.noindex_in_sitemap[:10]:
+            console.print(f"  - {u}")
+    if summary.duplicate_titles:
+        console.print("[yellow]Duplicate <title> tags:[/yellow]")
+        for grp in summary.duplicate_titles[:5]:
+            console.print(f"  - {grp.value!r} ({len(grp.urls)} pages)")
+
+
+@app.command("index-check")
+def index_check(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    page_url: Annotated[str, typer.Argument(help="Exact page URL to inspect via GSC URL Inspection API")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+    token: Annotated[str | None, typer.Option("--token")] = None,
+) -> None:
+    """Inspect a live URL's Google indexing status and store history in SQLite."""
+    settings = Settings.load(db_path=db, token_path=token)
+    database = Database(settings.db_path)
+    database.ensure_schema()
+    prop = database.resolve_site_url(site)
+    provider = GSCProvider(settings.secrets_path, settings.token_path)
+    record = provider.inspect_url(prop, page_url)
+    database.store_index_status(record)
+
+    if as_json:
+        _emit_json(record)
+        return
+    color = "green" if record.verdict == "PASS" else "yellow"
+    console.print(
+        f"[{color}]{record.verdict}[/{color}] {record.page_url} | "
+        f"{record.coverage_state or '—'} | last crawl: {record.last_crawl_time or '—'}"
+    )
+
+
+@app.command("index-report")
+def index_report(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    limit: Annotated[int, typer.Option("--limit")] = 15,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Summarize stored GSC URL indexing coverage states for a site."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    report = database.get_index_report(prop, sample_limit=limit)
+
+    if as_json:
+        _emit_json(report)
+        return
+
+    console.print(
+        f"[bold]{report.site_url}[/bold] — {report.total_urls} tracked URLs: "
+        f"[green]{report.indexed_count} indexed[/green], [yellow]{report.not_indexed_count} not indexed[/yellow]"
+    )
+    if report.by_coverage_state:
+        table = Table(title="Index Coverage Breakdown")
+        table.add_column("Coverage State", style="bold")
+        table.add_column("URLs", justify="right")
+        for state, cnt in report.by_coverage_state.items():
+            table.add_row(state, str(cnt))
+        console.print(table)
+
+
+@app.command("compare-engines")
+def compare_engines_cmd(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days")] = 90,
+    limit: Annotated[int, typer.Option("--limit")] = 15,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Compare Google Search Console vs Bing Webmaster (ChatGPT Search) queries side by side."""
+    database = _load_db(db)
+    gsc_prop = database.resolve_site_url(site)
+    bing_url = database.resolve_bing_site_url(site)
+    comp = compare_google_vs_bing(database, gsc_prop, bing_url, days=days, limit=limit)
+
+    if as_json:
+        _emit_json(comp)
+        return
+
+    console.print(
+        f"[bold]{comp.gsc_site_url}[/bold] — "
+        f"Google ({comp.google_window[0]}→{comp.google_window[1]}): {comp.google_clicks:,} cl / {comp.google_impressions:,} imp | "
+        f"Bing ({comp.bing_window[0]}→{comp.bing_window[1]}): {comp.bing_clicks:,} cl / {comp.bing_impressions:,} imp"
+    )
+    if comp.bing_strong_google_weak:
+        table = Table(title="Strong on Bing / Weak or Missing on Google")
+        table.add_column("Query", style="bold")
+        table.add_column("Bing Impr", justify="right")
+        table.add_column("Bing Pos", justify="right")
+        table.add_column("Google Impr", justify="right")
+        table.add_column("Google Pos", justify="right")
+        for r in comp.bing_strong_google_weak[:10]:
+            table.add_row(
+                r.query,
+                f"{r.bing_impressions:,}",
+                f"{r.bing_position:.1f}" if r.bing_position is not None else "—",
+                f"{r.google_impressions:,}",
+                f"{r.google_position:.1f}" if r.google_position is not None else "—",
+            )
+        console.print(table)
 
 
 @app.command()

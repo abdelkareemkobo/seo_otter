@@ -225,3 +225,79 @@ class IndexNowResult(BaseModel):
     message: str = ""
     urls: list[str] = Field(default_factory=list)
 
+
+class DuplicateGroup(BaseModel):
+    value: str
+    urls: list[str]
+
+
+class SiteAuditSummary(BaseModel):
+    site_url: str
+    pages_audited: int
+    http_errors: list[dict[str, Any]] = Field(default_factory=list)
+    noindex_in_sitemap: list[str] = Field(default_factory=list)
+    duplicate_titles: list[DuplicateGroup] = Field(default_factory=list)
+    duplicate_descriptions: list[DuplicateGroup] = Field(default_factory=list)
+    issue_counts: dict[str, int] = Field(default_factory=dict)
+    pages: list[PageAudit] = Field(default_factory=list)
+
+
+class IndexStatusRecord(BaseModel):
+    site_url: str
+    page_url: str
+    verdict: str
+    coverage_state: str | None = None
+    last_crawl_time: str | None = None
+    indexing_state: str | None = None
+    robots_txt_state: str | None = None
+    checked_at: str | None = None
+
+
+class IndexReport(BaseModel):
+    site_url: str
+    total_urls: int = 0
+    indexed_count: int = 0
+    not_indexed_count: int = 0
+    by_coverage_state: dict[str, int] = Field(default_factory=dict)
+    not_indexed_samples: list[IndexStatusRecord] = Field(default_factory=list)
+
+
+class EngineQueryRow(BaseModel):
+    query: str
+    google_impressions: int = 0
+    google_clicks: int = 0
+    google_position: float | None = None
+    bing_impressions: int = 0
+    bing_clicks: int = 0
+    bing_position: float | None = None
+
+
+class EngineComparison(BaseModel):
+    gsc_site_url: str
+    bing_site_url: str
+    google_window: list[str]
+    bing_window: list[str]
+    google_clicks: int = 0
+    google_impressions: int = 0
+    bing_clicks: int = 0
+    bing_impressions: int = 0
+    bing_strong_google_weak: list[EngineQueryRow] = Field(default_factory=list)
+    google_strong_bing_weak: list[EngineQueryRow] = Field(default_factory=list)
+    shared_queries: list[EngineQueryRow] = Field(default_factory=list)
+
+
+class DoctorReport(BaseModel):
+    version: str
+    db_path: str
+    db_exists: bool
+    websites_count: int = 0
+    gsc_rows: int = 0
+    bing_query_rows: int = 0
+    google_secrets_exists: bool = False
+    google_token_exists: bool = False
+    bing_api_key_set: bool = False
+    indexnow_key_set: bool = False
+    adapters: dict[str, str] = Field(default_factory=dict)
+    mcp_configs: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+

@@ -5,7 +5,14 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from ..models import AuditIssue, PageAudit, PageDocument, SchemaFinding
+from ..models import (
+    AuditIssue,
+    DuplicateGroup,
+    PageAudit,
+    PageDocument,
+    SchemaFinding,
+    SiteAuditSummary,
+)
 
 # Google Rich Results + 2026 Merchant Listing schema requirements
 SCHEMA_SPEC: dict[str, dict[str, list[str]]] = {
@@ -257,4 +264,54 @@ def audit_page(doc: PageDocument) -> PageAudit:
         schema_types=schema_types,
         schema_findings=schema_findings,
         issues=issues,
+    )
+
+
+def audit_site_documents(site_url: str, docs: list[PageDocument]) -> SiteAuditSummary:
+    """Aggregate per-page audits to catch site-wide 4xx/5xx, noindex-in-sitemap, and duplicates."""
+    pages = [audit_page(doc) for doc in docs]
+    http_errors: list[dict[str, Any]] = []
+    noindex_in_sitemap: list[str] = []
+    titles_map: dict[str, list[str]] = {}
+    descs_map: dict[str, list[str]] = {}
+    issue_counts: dict[str, int] = {}
+
+    for doc, audit in zip(docs, pages, strict=True):
+        if audit.status_code >= 400:
+            http_errors.append({"url": audit.url, "status_code": audit.status_code})
+        if audit.meta_robots and "noindex" in audit.meta_robots.lower():
+            noindex_in_sitemap.append(audit.url)
+
+        norm_title = doc.title.strip()
+        if norm_title:
+            titles_map.setdefault(norm_title, []).append(audit.url)
+        norm_desc = doc.meta_description.strip()
+        if norm_desc:
+            descs_map.setdefault(norm_desc, []).append(audit.url)
+
+        for issue in audit.issues:
+            issue_counts[issue.code] = issue_counts.get(issue.code, 0) + 1
+
+    dup_titles = [
+        DuplicateGroup(value=val, urls=urls)
+        for val, urls in titles_map.items()
+        if len(urls) > 1
+    ]
+    dup_descs = [
+        DuplicateGroup(value=val, urls=urls)
+        for val, urls in descs_map.items()
+        if len(urls) > 1
+    ]
+    dup_titles.sort(key=lambda g: len(g.urls), reverse=True)
+    dup_descs.sort(key=lambda g: len(g.urls), reverse=True)
+
+    return SiteAuditSummary(
+        site_url=site_url,
+        pages_audited=len(pages),
+        http_errors=http_errors,
+        noindex_in_sitemap=noindex_in_sitemap,
+        duplicate_titles=dup_titles,
+        duplicate_descriptions=dup_descs,
+        issue_counts=dict(sorted(issue_counts.items(), key=lambda kv: kv[1], reverse=True)),
+        pages=pages,
     )

@@ -21,6 +21,9 @@ Most SEO tools cost $100+/month, lock your Google Search Console data behind 16-
 ```bash
 uv tool install --editable .
 
+# Check setup, DB, adapters, and print copy-paste MCP config
+seootter doctor
+
 # List sites and local history
 seootter sites
 
@@ -39,12 +42,18 @@ seootter aio-drops example.com --days 28
 # Spot real unanswered queries on any live page
 seootter gaps example.com https://example.com/guide --days 28
 
-# Zero-config technical + e-commerce Product JSON-LD audit on any URL
+# Zero-config single-URL or async site-wide sitemap audit
 seootter audit https://example.com/products/item --json
+seootter audit-site https://example.com --limit 50
 
-# Bing Webmaster Tools sync & weekly stats (set BING_WEBMASTER_API_KEY)
+# GSC URL Inspection & stored index coverage report
+seootter index-check example.com https://example.com/guide
+seootter index-report example.com
+
+# Bing Webmaster Tools sync, stats & Google-vs-Bing comparison
 seootter bing sync example.com
 seootter bing stats example.com --json
+seootter compare-engines example.com --days 90
 
 # IndexNow instant URL notification (CLI-only, with dry-run & preflight key check)
 seootter indexnow keygen

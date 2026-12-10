@@ -176,7 +176,10 @@ def test_mcp_server_registers_tools(tmp_path: Path) -> None:
         "quick_wins",
         "aio_ctr_drops",
         "audit_url",
+        "audit_site",
         "bing_overview",
+        "index_report",
+        "compare_engines",
     }.issubset(tools)
     # IndexNow must stay CLI-only (MCP stays strictly read-only)
     assert all("indexnow" not in name for name in tools)
@@ -261,5 +264,85 @@ def test_indexnow_dry_run_and_validation() -> None:
 
     with pytest.raises(ValueError, match="share host"):
         client.submit(["https://example.com/a", "https://other.com/b"], key=key, dry_run=True)
+
+
+def test_site_audit_duplicates_and_noindex_in_sitemap() -> None:
+    from seootter.analysis.audit import audit_site_documents
+
+    doc1 = parse_html_document(
+        "https://example.com/a",
+        "<html><head><title>Shared Title</title><meta name='description' content='Same description text for both pages.' /></head><body><h1>Page A</h1></body></html>",
+    )
+    doc2 = parse_html_document(
+        "https://example.com/b",
+        "<html><head><title>Shared Title</title><meta name='robots' content='noindex, follow' /><meta name='description' content='Same description text for both pages.' /></head><body><h1>Page B</h1></body></html>",
+    )
+    doc3 = parse_html_document("https://example.com/broken", "Not found", status_code=404)
+
+    summary = audit_site_documents("https://example.com", [doc1, doc2, doc3])
+    assert summary.pages_audited == 3
+    assert len(summary.http_errors) == 1
+    assert summary.noindex_in_sitemap == ["https://example.com/b"]
+    assert len(summary.duplicate_titles) == 1
+    assert len(summary.duplicate_descriptions) == 1
+
+
+def test_index_report_and_engine_comparison(tmp_path: Path) -> None:
+    from seootter.analysis.search import compare_google_vs_bing
+    from seootter.models import BingPageStat, BingQueryStat, IndexStatusRecord
+
+    db = _seed_db(tmp_path)
+    db.store_index_status(
+        IndexStatusRecord(
+            site_url="sc-domain:example.com",
+            page_url="https://example.com/shoes",
+            verdict="PASS",
+            coverage_state="Submitted and indexed",
+        )
+    )
+    db.store_index_status(
+        IndexStatusRecord(
+            site_url="sc-domain:example.com",
+            page_url="https://example.com/old",
+            verdict="NEUTRAL",
+            coverage_state="Not found (404)",
+        )
+    )
+    report = db.get_index_report("sc-domain:example.com")
+    assert report.total_urls == 2
+    assert report.indexed_count == 1
+    assert report.not_indexed_count == 1
+    assert report.by_coverage_state["Not found (404)"] == 1
+
+    db.store_bing_query_stats(
+        "https://example.com/",
+        [
+            BingQueryStat(
+                date="2026-10-02",
+                query="best running shoes",
+                clicks=12,
+                impressions=200,
+                avg_impression_position=4.0,
+            ),
+            BingQueryStat(
+                date="2026-10-02",
+                query="trail running shoes bing",
+                clicks=8,
+                impressions=350,
+                avg_impression_position=3.5,
+            ),
+        ],
+    )
+    db.store_bing_page_stats(
+        "https://example.com/",
+        [BingPageStat(date="2026-10-02", page="https://example.com/shoes", clicks=20, impressions=550)],
+    )
+
+    comp = compare_google_vs_bing(db, "sc-domain:example.com", "https://example.com/", days=30)
+    assert len(comp.shared_queries) == 1
+    assert comp.shared_queries[0].query == "best running shoes"
+    assert len(comp.bing_strong_google_weak) == 1
+    assert comp.bing_strong_google_weak[0].query == "trail running shoes bing"
+
 
 

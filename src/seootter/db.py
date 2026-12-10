@@ -8,7 +8,16 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .models import BingOverview, BingPageStat, BingQueryStat, PageMetric, QueryMetric, Website
+from .models import (
+    BingOverview,
+    BingPageStat,
+    BingQueryStat,
+    IndexReport,
+    IndexStatusRecord,
+    PageMetric,
+    QueryMetric,
+    Website,
+)
 
 CORE_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS website (
@@ -316,25 +325,50 @@ class Database:
     # ── Bing Webmaster Tools (separate weekly tables) ────────────────────────
 
     def resolve_bing_site_url(self, site: str) -> str:
-        """Resolve a site ID, name, domain, or URL to Bing's https://domain/ format."""
+        """Resolve a site ID, name, domain, or URL to Bing's https://domain/ format, preferring stored host."""
         if site.startswith(("http://", "https://")):
-            return site.rstrip("/") + "/"
-        if site.startswith("sc-domain:"):
-            return f"https://{site.removeprefix('sc-domain:').rstrip('/')}/"
+            candidate = site.rstrip("/") + "/"
+        elif site.startswith("sc-domain:"):
+            candidate = f"https://{site.removeprefix('sc-domain:').rstrip('/')}/"
+        else:
+            websites = self.list_websites()
+            candidate = ""
+            if site.isdigit():
+                site_id = int(site)
+                for w in websites:
+                    if w.id == site_id:
+                        candidate = w.url.rstrip("/") + "/"
+                        break
+                if not candidate:
+                    raise ValueError(f"Website ID {site_id} not found.")
+            else:
+                needle = site.lower().strip().rstrip("/")
+                for w in websites:
+                    if needle in (w.name.lower(), w.domain.lower(), w.domain.lower().removeprefix("www.")):
+                        candidate = w.url.rstrip("/") + "/"
+                        break
+                if not candidate:
+                    candidate = f"https://{needle}/"
 
-        websites = self.list_websites()
-        if site.isdigit():
-            site_id = int(site)
-            for w in websites:
-                if w.id == site_id:
-                    return w.url.rstrip("/") + "/"
-            raise ValueError(f"Website ID {site_id} not found.")
-
-        needle = site.lower().strip().rstrip("/")
-        for w in websites:
-            if needle in (w.name.lower(), w.domain.lower(), w.domain.lower().removeprefix("www.")):
-                return w.url.rstrip("/") + "/"
-        return f"https://{needle}/"
+        target_host = (
+            candidate.removeprefix("https://").removeprefix("http://").rstrip("/").removeprefix("www.")
+        )
+        with self.connect() as conn:
+            stored = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT DISTINCT site_url FROM bing_page_stats "
+                    "UNION SELECT DISTINCT site_url FROM bing_query_stats"
+                ).fetchall()
+            ]
+        for s in stored:
+            if s == candidate:
+                return s
+        for s in stored:
+            s_host = s.removeprefix("https://").removeprefix("http://").rstrip("/").removeprefix("www.")
+            if s_host == target_host:
+                return s
+        return candidate
 
     def store_bing_query_stats(self, site_url: str, stats: list[BingQueryStat]) -> int:
         now = datetime.now(UTC).isoformat(sep=" ")
@@ -481,3 +515,82 @@ class Database:
             top_queries=top_queries,
             top_pages=top_pages,
         )
+
+    # ── URL Index Status tracking ────────────────────────────────────────────
+
+    def store_index_status(self, record: IndexStatusRecord) -> None:
+        now = record.checked_at or datetime.now(UTC).isoformat(sep=" ")
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO indexstatus "
+                "(site_url, page_url, verdict, coverage_state, last_crawl_time, indexing_state, robots_txt_state, checked_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record.site_url,
+                    record.page_url,
+                    record.verdict,
+                    record.coverage_state,
+                    record.last_crawl_time,
+                    record.indexing_state,
+                    record.robots_txt_state,
+                    now,
+                ),
+            )
+            conn.commit()
+
+    def get_index_report(self, site_url: str, *, sample_limit: int = 20) -> IndexReport:
+        """Summarize latest stored GSC URL inspection verdict per page for a site."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT i.site_url, i.page_url, i.verdict, i.coverage_state,
+                       i.last_crawl_time, i.indexing_state, i.robots_txt_state, i.checked_at
+                FROM indexstatus i
+                JOIN (
+                    SELECT page_url, MAX(checked_at) AS max_checked
+                    FROM indexstatus
+                    WHERE site_url = ?
+                    GROUP BY page_url
+                ) latest
+                ON i.page_url = latest.page_url AND i.checked_at = latest.max_checked
+                WHERE i.site_url = ?
+                ORDER BY i.checked_at DESC
+                """,
+                (site_url, site_url),
+            ).fetchall()
+
+        by_state: dict[str, int] = {}
+        indexed = 0
+        not_indexed: list[IndexStatusRecord] = []
+        seen_urls: set[str] = set()
+
+        for r in rows:
+            if r["page_url"] in seen_urls:
+                continue
+            seen_urls.add(r["page_url"])
+            state = r["coverage_state"] or r["verdict"] or "UNKNOWN"
+            by_state[state] = by_state.get(state, 0) + 1
+            if r["verdict"] == "PASS":
+                indexed += 1
+            else:
+                not_indexed.append(IndexStatusRecord(**dict(r)))
+
+        return IndexReport(
+            site_url=site_url,
+            total_urls=len(seen_urls),
+            indexed_count=indexed,
+            not_indexed_count=len(not_indexed),
+            by_coverage_state=dict(sorted(by_state.items(), key=lambda kv: kv[1], reverse=True)),
+            not_indexed_samples=not_indexed[:sample_limit],
+        )
+
+    def get_table_counts(self) -> dict[str, int]:
+        with self.connect() as conn:
+            return {
+                "websites": int(conn.execute("SELECT COUNT(*) FROM website").fetchone()[0]),
+                "gsc_rows": int(conn.execute("SELECT COUNT(*) FROM gscanalytics").fetchone()[0]),
+                "bing_query_rows": int(
+                    conn.execute("SELECT COUNT(*) FROM bing_query_stats").fetchone()[0]
+                ),
+                "index_rows": int(conn.execute("SELECT COUNT(*) FROM indexstatus").fetchone()[0]),
+            }

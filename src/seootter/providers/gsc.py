@@ -14,7 +14,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
 from ..db import Database
-from ..models import PropertyTotal, SyncResult
+from ..models import IndexStatusRecord, PropertyTotal, SyncResult
 
 GSC_READONLY_SCOPE = ["https://www.googleapis.com/auth/webmasters.readonly"]
 
@@ -209,3 +209,23 @@ class GSCProvider:
                 time.sleep(delay_seconds)
 
         return result
+
+    def inspect_url(self, site_url: str, page_url: str) -> IndexStatusRecord:
+        """Inspect a single URL's indexing & crawl status via GSC URL Inspection API (read-only)."""
+        service = self._get_service()
+        resp = (
+            service.urlInspection()
+            .index()
+            .inspect(body={"inspectionUrl": page_url, "siteUrl": site_url, "languageCode": "en-US"})
+            .execute()
+        )
+        res = resp.get("inspectionResult", {}).get("indexStatusResult", {})
+        return IndexStatusRecord(
+            site_url=site_url,
+            page_url=page_url,
+            verdict=str(res.get("verdict", "UNKNOWN")),
+            coverage_state=res.get("coverageState"),
+            last_crawl_time=res.get("lastCrawlTime"),
+            indexing_state=res.get("indexingState"),
+            robots_txt_state=res.get("robotsTxtState"),
+        )
