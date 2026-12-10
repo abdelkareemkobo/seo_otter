@@ -23,10 +23,12 @@ from .analysis.search import (
     get_stored_totals,
     get_top_pages,
     get_top_queries,
+    query_search,
     resolve_analysis_window,
 )
 from .config import Settings
 from .db import Database
+from .formatters import dumps_compact_json, format_tsv
 from .models import DoctorReport, VisibilityReport
 from .providers.bing import BingWebmasterProvider, IndexNowClient, generate_indexnow_key
 from .providers.gsc import GSCProvider, date_window, previous_window
@@ -646,6 +648,96 @@ def compare_engines_cmd(
                 f"{r.google_position:.1f}" if r.google_position is not None else "—",
             )
         console.print(table)
+
+
+@app.command("query")
+def query_cmd(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    group_by: Annotated[str, typer.Option("--group-by", "-g", help="query|page|country|device|date|week|month")] = "query",
+    days: Annotated[int, typer.Option("--days")] = 28,
+    start_date: Annotated[str | None, typer.Option("--start-date")] = None,
+    end_date: Annotated[str | None, typer.Option("--end-date")] = None,
+    query_contains: Annotated[str | None, typer.Option("--query-contains", "-q")] = None,
+    page_contains: Annotated[str | None, typer.Option("--page-contains", "-p")] = None,
+    country: Annotated[str | None, typer.Option("--country", "-c")] = None,
+    device: Annotated[str | None, typer.Option("--device", "-d")] = None,
+    min_impressions: Annotated[int, typer.Option("--min-impressions")] = 0,
+    min_clicks: Annotated[int, typer.Option("--min-clicks")] = 0,
+    min_pos: Annotated[float | None, typer.Option("--min-pos")] = None,
+    max_pos: Annotated[float | None, typer.Option("--max-pos")] = None,
+    sort_by: Annotated[str, typer.Option("--sort-by", help="impressions|clicks|ctr|position|key")] = "impressions",
+    asc: Annotated[bool, typer.Option("--asc", help="Sort ascending instead of descending")] = False,
+    limit: Annotated[int, typer.Option("--limit")] = 25,
+    fmt: Annotated[str, typer.Option("--format", "-f", help="table|compact|tsv|json")] = "table",
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Flexible, composable GSC query builder with token-efficient compact/TSV output."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    res = query_search(
+        database,
+        prop,
+        group_by=group_by,
+        days=days,
+        start_date=start_date,
+        end_date=end_date,
+        query_contains=query_contains,
+        page_contains=page_contains,
+        country=country,
+        device=device,
+        min_impressions=min_impressions,
+        min_clicks=min_clicks,
+        min_pos=min_pos,
+        max_pos=max_pos,
+        sort_by=sort_by,
+        descending=not asc,
+        limit=limit,
+    )
+
+    if fmt == "compact":
+        typer.echo(dumps_compact_json(res))
+        return
+    if fmt == "json":
+        _emit_json(res)
+        return
+    if fmt == "tsv":
+        typer.echo(format_tsv(res["columns"], res["rows"]))  # type: ignore[arg-type]
+        return
+
+    table = Table(title=f"Query ({group_by}): {prop} ({res['window'][0]} → {res['window'][1]})")  # type: ignore[index]
+    for col in res["columns"]:  # type: ignore[union-attr]
+        table.add_column(str(col), justify="right" if col != group_by else "left", overflow="fold")
+    for row in res["rows"]:  # type: ignore[union-attr]
+        table.add_row(str(row[0]), f"{row[1]:,}", f"{row[2]:,}", f"{row[3] * 100:.2f}%", f"{row[4]:.2f}")
+    console.print(table)
+
+
+@app.command("sql")
+def sql_cmd(
+    query: Annotated[str, typer.Argument(help="Read-only SELECT/WITH SQL query against seo.db")],
+    max_rows: Annotated[int, typer.Option("--max-rows")] = 100,
+    fmt: Annotated[str, typer.Option("--format", "-f", help="table|compact|tsv|json")] = "table",
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Run a strictly read-only SQL query against local seo.db (mode=ro + query_only)."""
+    database = _load_db(db)
+    res = database.run_readonly_sql(query, max_rows=max_rows)
+    if fmt == "compact":
+        typer.echo(dumps_compact_json(res))
+        return
+    if fmt == "json":
+        _emit_json(res)
+        return
+    if fmt == "tsv":
+        typer.echo(format_tsv(res["columns"], res["rows"]))  # type: ignore[arg-type]
+        return
+
+    table = Table(title=f"SQL Result ({res['row_count']} rows{' — truncated' if res['truncated'] else ''})")
+    for col in res["columns"]:  # type: ignore[union-attr]
+        table.add_column(str(col), overflow="fold")
+    for row in res["rows"]:  # type: ignore[union-attr]
+        table.add_row(*("" if v is None else str(v) for v in row))
+    console.print(table)
 
 
 @app.command()

@@ -502,3 +502,119 @@ def compare_google_vs_bing(
         google_strong_bing_weak=google_strong[:limit],
         shared_queries=shared[:limit],
     )
+
+
+GROUP_BY_EXPRESSIONS: dict[str, str] = {
+    "query": '"query"',
+    "page": "page",
+    "country": "country",
+    "device": "device",
+    "date": "date",
+    "week": "strftime('%Y-W%W', date)",
+    "month": "substr(date, 1, 7)",
+}
+
+SORT_BY_EXPRESSIONS: dict[str, str] = {
+    "impressions": "impressions",
+    "clicks": "clicks",
+    "ctr": "ctr",
+    "position": "position",
+    "key": "grp_key",
+}
+
+
+def query_search(
+    db: Database,
+    site_url: str,
+    *,
+    group_by: str = "query",
+    days: int = 28,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    query_contains: str | None = None,
+    page_contains: str | None = None,
+    country: str | None = None,
+    device: str | None = None,
+    min_impressions: int = 0,
+    min_clicks: int = 0,
+    min_pos: float | None = None,
+    max_pos: float | None = None,
+    sort_by: str = "impressions",
+    descending: bool = True,
+    limit: int = 25,
+) -> dict[str, object]:
+    """Flexible, token-efficient composable GSC query returning compact columns + rows."""
+    if group_by not in GROUP_BY_EXPRESSIONS:
+        allowed = ", ".join(GROUP_BY_EXPRESSIONS)
+        raise ValueError(f"Invalid group_by {group_by!r}. Choose from: {allowed}")
+    if sort_by not in SORT_BY_EXPRESSIONS:
+        allowed = ", ".join(SORT_BY_EXPRESSIONS)
+        raise ValueError(f"Invalid sort_by {sort_by!r}. Choose from: {allowed}")
+
+    s_date, e_date = resolve_analysis_window(
+        db, site_url, days=days, start_date=start_date, end_date=end_date
+    )
+    grp_expr = GROUP_BY_EXPRESSIONS[group_by]
+    clauses = ["site_url = ?", "date BETWEEN ? AND ?", f"{grp_expr} IS NOT NULL"]
+    params: list[object] = [site_url, s_date, e_date]
+
+    if query_contains:
+        clauses.append('LOWER("query") LIKE ?')
+        params.append(f"%{query_contains.lower()}%")
+    if page_contains:
+        clauses.append("LOWER(page) LIKE ?")
+        params.append(f"%{page_contains.lower()}%")
+    if country:
+        clauses.append("LOWER(country) = ?")
+        params.append(country.lower())
+    if device:
+        clauses.append("LOWER(device) = ?")
+        params.append(device.lower())
+
+    having: list[str] = []
+    if min_impressions > 0:
+        having.append("SUM(impressions) >= ?")
+        params.append(min_impressions)
+    if min_clicks > 0:
+        having.append("SUM(clicks) >= ?")
+        params.append(min_clicks)
+    if min_pos is not None:
+        having.append("(SUM(position * impressions) / NULLIF(SUM(impressions), 0)) >= ?")
+        params.append(min_pos)
+    if max_pos is not None:
+        having.append("(SUM(position * impressions) / NULLIF(SUM(impressions), 0)) <= ?")
+        params.append(max_pos)
+
+    having_sql = f"HAVING {' AND '.join(having)}" if having else ""
+    order_col = SORT_BY_EXPRESSIONS[sort_by]
+    direction = "DESC" if descending else "ASC"
+    cap = max(1, min(int(limit), 200))
+    params.append(cap)
+
+    sql = (
+        f"SELECT {grp_expr} AS grp_key, "
+        "SUM(clicks) AS clicks, "
+        "SUM(impressions) AS impressions, "
+        "ROUND((1.0 * SUM(clicks)) / NULLIF(SUM(impressions), 0), 4) AS ctr, "
+        "ROUND(SUM(position * impressions) / NULLIF(SUM(impressions), 0), 2) AS position "
+        f"FROM gscanalytics WHERE {' AND '.join(clauses)} "
+        "GROUP BY grp_key "
+        f"{having_sql} "
+        f"ORDER BY {order_col} {direction} LIMIT ?"
+    )
+
+    with db.connect() as conn:
+        fetched = conn.execute(sql, params).fetchall()
+
+    rows = [
+        [r["grp_key"], int(r["impressions"]), int(r["clicks"]), float(r["ctr"] or 0.0), float(r["position"] or 0.0)]
+        for r in fetched
+    ]
+    return {
+        "site_url": site_url,
+        "window": [s_date, e_date],
+        "group_by": group_by,
+        "columns": [group_by, "impr", "clicks", "ctr", "pos"],
+        "rows": rows,
+        "row_count": len(rows),
+    }

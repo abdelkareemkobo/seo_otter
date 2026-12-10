@@ -594,3 +594,60 @@ class Database:
                 ),
                 "index_rows": int(conn.execute("SELECT COUNT(*) FROM indexstatus").fetchone()[0]),
             }
+
+    def get_schema_summary(self) -> dict[str, list[str]]:
+        """Compact table -> columns map so AI agents write accurate read-only SQL in 1 shot."""
+        tables = (
+            "website",
+            "gscanalytics",
+            "gscpropertytotal",
+            "gscsyncday",
+            "bing_query_stats",
+            "bing_page_stats",
+            "indexstatus",
+            "trackedkeyword",
+        )
+        schema: dict[str, list[str]] = {}
+        with self.connect() as conn:
+            for t in tables:
+                cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall()]
+                if cols:
+                    schema[t] = cols
+        return schema
+
+    def run_readonly_sql(
+        self, sql: str, *, max_rows: int = 100
+    ) -> dict[str, object]:
+        """Execute a strictly read-only SELECT/WITH SQL query with row-limit guard."""
+        cleaned = sql.strip().rstrip(";").strip()
+        if not cleaned:
+            raise ValueError("SQL query must not be empty.")
+        if ";" in cleaned:
+            raise ValueError("Multiple SQL statements are not allowed.")
+
+        first_token = cleaned.split(None, 1)[0].upper()
+        if first_token not in ("SELECT", "WITH", "EXPLAIN"):
+            raise ValueError("Only read-only SELECT / WITH queries are permitted.")
+
+        cap = max(1, min(int(max_rows), 500))
+        path_str = str(self.path)
+        if path_str == ":memory:":
+            conn = sqlite3.connect(path_str)
+        else:
+            conn = sqlite3.connect(f"file:{self.path.resolve()}?mode=ro", uri=True)
+
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            cur = conn.execute(cleaned)
+            columns = [desc[0] for desc in (cur.description or [])]
+            fetched = cur.fetchmany(cap + 1)
+            truncated = len(fetched) > cap
+            rows = [list(r) for r in fetched[:cap]]
+            return {
+                "columns": columns,
+                "rows": rows,
+                "row_count": len(rows),
+                "truncated": truncated,
+            }
+        finally:
+            conn.close()

@@ -172,6 +172,9 @@ def test_mcp_server_registers_tools(tmp_path: Path) -> None:
     tools = {t.name for t in server._tool_manager.list_tools()}
     assert {
         "list_websites",
+        "query_search",
+        "db_schema",
+        "query_sql",
         "get_visibility",
         "quick_wins",
         "aio_ctr_drops",
@@ -343,6 +346,51 @@ def test_index_report_and_engine_comparison(tmp_path: Path) -> None:
     assert comp.shared_queries[0].query == "best running shoes"
     assert len(comp.bing_strong_google_weak) == 1
     assert comp.bing_strong_google_weak[0].query == "trail running shoes bing"
+
+
+def test_composable_query_search_and_readonly_sql_safety(tmp_path: Path) -> None:
+    import pytest
+
+    from seootter.analysis.search import query_search
+
+    db = _seed_db(tmp_path)
+
+    res = query_search(
+        db,
+        "sc-domain:example.com",
+        group_by="query",
+        start_date="2026-10-01",
+        end_date="2026-10-02",
+        query_contains="cheap",
+        country="usa",
+        device="mobile",
+    )
+    assert res["columns"] == ["query", "impr", "clicks", "ctr", "pos"]
+    assert res["row_count"] == 1
+    assert res["rows"][0][0] == "cheap running shoes"  # type: ignore[index]
+
+    by_date = query_search(
+        db, "sc-domain:example.com", group_by="date", start_date="2026-10-01", end_date="2026-10-02"
+    )
+    assert by_date["row_count"] == 2
+
+    with pytest.raises(ValueError, match="Invalid group_by"):
+        query_search(db, "sc-domain:example.com", group_by="drop table")
+
+    # Read-only SQL allows SELECT / WITH and blocks any mutation or multi-statement injection
+    sql_ok = db.run_readonly_sql("SELECT date, COUNT(*) AS cnt FROM gscanalytics GROUP BY date", max_rows=1)
+    assert sql_ok["row_count"] == 1
+    assert sql_ok["truncated"] is True
+
+    for bad_sql in (
+        "DELETE FROM gscanalytics",
+        "DROP TABLE website",
+        "SELECT 1; DELETE FROM website",
+        "INSERT INTO website VALUES (99, 'x', 'x', '', 'en', '2026-01-01', 'web', '')",
+    ):
+        with pytest.raises(ValueError):
+            db.run_readonly_sql(bad_sql)
+
 
 
 

@@ -1,4 +1,10 @@
-"""Built-in Model Context Protocol (MCP) server for AI coding agents (`seootter mcp`)."""
+"""Built-in Model Context Protocol (MCP) server for AI coding agents (`seootter mcp`).
+
+Designed for maximum agent flexibility AND token efficiency:
+- List outputs use compact `{columns, rows}` format (~55-65% fewer tokens than repeated-key JSON).
+- Includes `query_search` (composable filters/group_by) and `query_sql` (read-only SQLite escape hatch).
+- Strictly read-only (no external site or IndexNow mutations).
+"""
 
 from __future__ import annotations
 
@@ -23,8 +29,10 @@ from .analysis.search import (
     get_top_queries,
     resolve_analysis_window,
 )
+from .analysis.search import query_search as run_query_search
 from .config import Settings
 from .db import Database
+from .formatters import compact_table
 from .providers.gsc import previous_window
 
 
@@ -32,9 +40,10 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
     mcp = _MCPServer(
         name="seootter",
         instructions=(
-            "Local-first SEO intelligence for any website or e-commerce store. "
-            "Use these read-only tools to inspect real GSC history, spot 2026 AI Overview CTR drops, "
-            "find missing user queries without keyword stuffing, and audit live HTML & Product JSON-LD."
+            "Token-efficient, local-first SEO intelligence for any website or e-commerce store. "
+            "List tools return compact {columns, rows} tables to save context tokens. "
+            "Use `query_search` for custom GSC filtering/grouping, or `db_schema` + `query_sql` "
+            "for any custom read-only SQL join across Google, Bing, and IndexStatus."
         ),
     )
 
@@ -45,41 +54,93 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         return db
 
     @mcp.tool()
-    def list_websites() -> list[dict[str, Any]]:
-        """List registered websites along with their stored GSC date range and row counts."""
+    def list_websites() -> dict[str, Any]:
+        """List registered websites and stored GSC date ranges (compact columns/rows)."""
         db = _db()
-        out = []
+        rows = []
         for site in db.list_websites():
             prop = db.resolve_site_url(str(site.id))
-            min_d, max_d, rows = db.get_data_date_bounds(prop)
-            out.append(
-                {
-                    **site.model_dump(),
-                    "gsc_property": prop,
-                    "min_date": min_d,
-                    "max_date": max_d,
-                    "stored_rows": rows,
-                }
-            )
-        return out
+            min_d, max_d, count = db.get_data_date_bounds(prop)
+            rows.append([site.id, site.name, site.url, site.lang, prop, min_d, max_d, count])
+        return {
+            "columns": ["id", "name", "url", "lang", "gsc_property", "min_date", "max_date", "rows"],
+            "rows": rows,
+            "row_count": len(rows),
+        }
+
+    @mcp.tool()
+    def query_search(
+        site: str,
+        group_by: str = "query",
+        days: int = 28,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        query_contains: str | None = None,
+        page_contains: str | None = None,
+        country: str | None = None,
+        device: str | None = None,
+        min_impressions: int = 0,
+        min_clicks: int = 0,
+        min_pos: float | None = None,
+        max_pos: float | None = None,
+        sort_by: str = "impressions",
+        descending: bool = True,
+        limit: int = 25,
+    ) -> dict[str, Any]:
+        """Flexible composable GSC query: group by query|page|country|device|date|week|month with any filters."""
+        db = _db()
+        prop = db.resolve_site_url(site)
+        return run_query_search(
+            db,
+            prop,
+            group_by=group_by,
+            days=days,
+            start_date=start_date,
+            end_date=end_date,
+            query_contains=query_contains,
+            page_contains=page_contains,
+            country=country,
+            device=device,
+            min_impressions=min_impressions,
+            min_clicks=min_clicks,
+            min_pos=min_pos,
+            max_pos=max_pos,
+            sort_by=sort_by,
+            descending=descending,
+            limit=limit,
+        )
+
+    @mcp.tool()
+    def db_schema() -> dict[str, list[str]]:
+        """Return compact table -> columns map for seo.db before running custom read-only SQL."""
+        return _db().get_schema_summary()
+
+    @mcp.tool()
+    def query_sql(sql: str, max_rows: int = 100) -> dict[str, Any]:
+        """Run a strictly read-only SELECT/WITH SQL query on seo.db (mode=ro + query_only)."""
+        return _db().run_readonly_sql(sql, max_rows=max_rows)
 
     @mcp.tool()
     def get_visibility(site: str, days: int = 28, limit: int = 10) -> dict[str, Any]:
-        """Compare current vs previous window totals, top queries, and top pages for a site."""
+        """Compare current vs previous window totals, top queries, and top pages (compact tables)."""
         db = _db()
         prop = db.resolve_site_url(site)
         start, end = resolve_analysis_window(db, prop, days=days)
         prev_start, prev_end = previous_window(start, end)
         return {
             "site_url": prop,
-            "start_date": start,
-            "end_date": end,
-            "prev_start_date": prev_start,
-            "prev_end_date": prev_end,
+            "window": [start, end],
+            "prev_window": [prev_start, prev_end],
             "current": get_stored_totals(db, prop, start, end).model_dump(),
             "previous": get_stored_totals(db, prop, prev_start, prev_end).model_dump(),
-            "top_queries": [q.model_dump() for q in get_top_queries(db, prop, start, end, limit=limit)],
-            "top_pages": [p.model_dump() for p in get_top_pages(db, prop, start, end, limit=limit)],
+            "top_queries": compact_table(
+                get_top_queries(db, prop, start, end, limit=limit),
+                ["query", "impressions", "clicks", "ctr", "position"],
+            ),
+            "top_pages": compact_table(
+                get_top_pages(db, prop, start, end, limit=limit),
+                ["page", "impressions", "clicks", "ctr", "position"],
+            ),
         }
 
     @mcp.tool()
@@ -89,8 +150,9 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         min_impressions: int = 100,
         min_position: float = 5.0,
         max_position: float = 25.0,
+        country: str | None = None,
         limit: int = 20,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         """Find high-impression striking-distance queries (positions 5-25) with their top page."""
         db = _db()
         prop = db.resolve_site_url(site)
@@ -103,9 +165,14 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
             min_impressions=min_impressions,
             min_position=min_position,
             max_position=max_position,
+            country=country,
             limit=limit,
         )
-        return [w.model_dump() for w in wins]
+        return {
+            "site_url": prop,
+            "window": [start, end],
+            **compact_table(wins, ["query", "impressions", "clicks", "position", "ctr", "page"]),
+        }
 
     @mcp.tool()
     def aio_ctr_drops(
@@ -115,7 +182,7 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         min_impressions: int = 200,
         min_ctr_drop_pct: float = 20.0,
         limit: int = 20,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         """Detect 2026 AI Overview / zero-click CTR drops where impressions & rank held steady."""
         db = _db()
         prop = db.resolve_site_url(site)
@@ -130,19 +197,43 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
             min_ctr_drop_pct=min_ctr_drop_pct,
             limit=limit,
         )
-        return [d.model_dump() for d in drops]
+        return {
+            "site_url": prop,
+            "window": [start, end],
+            "by": by,
+            **compact_table(
+                drops,
+                [
+                    "target",
+                    "prev_impressions",
+                    "curr_impressions",
+                    "prev_ctr",
+                    "curr_ctr",
+                    "ctr_drop_pct",
+                    "prev_position",
+                    "curr_position",
+                ],
+            ),
+        }
 
     @mcp.tool()
     def cannibalization(
-        site: str, days: int = 28, min_impressions: int = 100, limit: int = 20
+        site: str, days: int = 28, min_impressions: int = 100, limit: int = 15
     ) -> list[dict[str, Any]]:
-        """Find queries where 2+ pages compete for search impressions."""
+        """Find queries where 2+ distinct pages (fragments stripped) compete for impressions."""
         db = _db()
         prop = db.resolve_site_url(site)
         start, end = resolve_analysis_window(db, prop, days=days)
+        items = get_cannibalization(
+            db, prop, start, end, min_impressions=min_impressions, limit=limit
+        )
         return [
-            c.model_dump()
-            for c in get_cannibalization(db, prop, start, end, min_impressions=min_impressions, limit=limit)
+            {
+                "query": item.query,
+                "impr": item.total_impressions,
+                "pages": [[p.page, p.impressions, p.clicks, p.position] for p in item.pages[:4]],
+            }
+            for item in items
         ]
 
     @mcp.tool()
@@ -153,7 +244,9 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         db = _db()
         prop = db.resolve_site_url(site)
         start, end = resolve_analysis_window(db, prop, days=days)
-        queries = get_top_queries(db, prop, start, end, page_url=page_url, sort_by="impressions", limit=150)
+        queries = get_top_queries(
+            db, prop, start, end, page_url=page_url, sort_by="impressions", limit=150
+        )
         doc = get_source("web").fetch_page(page_url)
         gaps = find_content_gaps(doc, queries, min_impressions=min_impressions, limit=limit)
         return {
@@ -161,31 +254,31 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
             "window": [start, end],
             "title": doc.title,
             "word_count": doc.word_count,
-            "gap_count": len(gaps),
-            "gaps": [g.model_dump() for g in gaps],
+            **compact_table(
+                gaps, ["query", "impressions", "position", "is_question", "missing_terms"]
+            ),
         }
 
     @mcp.tool()
     def audit_url(url: str) -> dict[str, Any]:
         """Run a zero-config technical SEO and 2026 e-commerce JSON-LD audit on any live URL."""
         doc = get_source("web").fetch_page(url)
-        return audit_page(doc).model_dump()
-
-    @mcp.tool()
-    def discover_urls(site_url: str, limit: int = 100) -> list[str]:
-        """Discover canonical page URLs from robots.txt and XML sitemaps for any website."""
-        return get_source("web").list_urls(site_url, limit=limit)
-
-    @mcp.tool()
-    def bing_overview(
-        site: str, start_date: str | None = None, end_date: str | None = None, limit: int = 20
-    ) -> dict[str, Any]:
-        """Read-only overview of locally synced Bing Webmaster weekly query & page stats."""
-        db = _db()
-        bing_url = db.resolve_bing_site_url(site)
-        return db.get_bing_overview(
-            bing_url, start_date=start_date, end_date=end_date, limit=limit
-        ).model_dump()
+        audit = audit_page(doc)
+        return {
+            "url": audit.url,
+            "status_code": audit.status_code,
+            "is_ecommerce": audit.is_ecommerce_page,
+            "title": audit.title,
+            "title_len": audit.title_length,
+            "desc_len": audit.meta_description_length,
+            "canonical": audit.canonical,
+            "robots": audit.meta_robots,
+            "h1_count": audit.h1_count,
+            "words": audit.word_count,
+            "internal_links": audit.internal_links,
+            "schemas": audit.schema_types,
+            "issues": [[i.severity, i.code, i.message] for i in audit.issues],
+        }
 
     @mcp.tool()
     def audit_site(site_url: str, limit: int = 30, concurrency: int = 8) -> dict[str, Any]:
@@ -194,21 +287,58 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         urls = ws.list_urls(site_url, limit=limit)
         docs = ws.fetch_pages(urls, concurrency=concurrency)
         summary = audit_site_documents(site_url, docs)
-        # Keep MCP payload compact by omitting full per-page issue arrays when summary suffices
-        data = summary.model_dump()
-        data["pages"] = [
-            {"url": p.url, "status_code": p.status_code, "issue_codes": [i.code for i in p.issues]}
-            for p in summary.pages
-            if p.issues or p.status_code >= 400
-        ]
-        return data
+        return {
+            "site_url": summary.site_url,
+            "pages_audited": summary.pages_audited,
+            "http_errors": summary.http_errors,
+            "noindex_in_sitemap": summary.noindex_in_sitemap,
+            "duplicate_titles": [d.model_dump() for d in summary.duplicate_titles],
+            "duplicate_descriptions": [d.model_dump() for d in summary.duplicate_descriptions],
+            "issue_counts": summary.issue_counts,
+            "flagged_pages": [
+                [p.url, p.status_code, [i.code for i in p.issues]]
+                for p in summary.pages
+                if p.issues or p.status_code >= 400
+            ],
+        }
+
+    @mcp.tool()
+    def bing_overview(
+        site: str, start_date: str | None = None, end_date: str | None = None, limit: int = 20
+    ) -> dict[str, Any]:
+        """Read-only overview of locally synced Bing Webmaster weekly query & page stats."""
+        db = _db()
+        bing_url = db.resolve_bing_site_url(site)
+        ov = db.get_bing_overview(bing_url, start_date=start_date, end_date=end_date, limit=limit)
+        return {
+            "site_url": ov.site_url,
+            "window": [ov.start_date, ov.end_date],
+            "clicks": ov.total_clicks,
+            "impressions": ov.total_impressions,
+            "top_queries": compact_table(
+                ov.top_queries, ["query", "impressions", "clicks", "ctr", "position"]
+            ),
+            "top_pages": compact_table(
+                ov.top_pages, ["page", "impressions", "clicks", "ctr", "position"]
+            ),
+        }
 
     @mcp.tool()
     def index_report(site: str, limit: int = 20) -> dict[str, Any]:
         """Summarize stored Google Search Console URL indexing verdicts and non-indexed pages."""
         db = _db()
         prop = db.resolve_site_url(site)
-        return db.get_index_report(prop, sample_limit=limit).model_dump()
+        rep = db.get_index_report(prop, sample_limit=limit)
+        return {
+            "site_url": rep.site_url,
+            "total": rep.total_urls,
+            "indexed": rep.indexed_count,
+            "not_indexed": rep.not_indexed_count,
+            "by_state": rep.by_coverage_state,
+            "samples": compact_table(
+                rep.not_indexed_samples, ["page_url", "verdict", "coverage_state", "last_crawl_time"]
+            ),
+        }
 
     @mcp.tool()
     def compare_engines(site: str, days: int = 90, limit: int = 15) -> dict[str, Any]:
@@ -216,6 +346,31 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
         db = _db()
         gsc_prop = db.resolve_site_url(site)
         bing_url = db.resolve_bing_site_url(site)
-        return compare_google_vs_bing(db, gsc_prop, bing_url, days=days, limit=limit).model_dump()
+        comp = compare_google_vs_bing(db, gsc_prop, bing_url, days=days, limit=limit)
+        cols = [
+            "query",
+            "google_impressions",
+            "google_position",
+            "bing_impressions",
+            "bing_position",
+        ]
+        return {
+            "gsc_site_url": comp.gsc_site_url,
+            "bing_site_url": comp.bing_site_url,
+            "google_window": comp.google_window,
+            "bing_window": comp.bing_window,
+            "totals": {
+                "google": [comp.google_clicks, comp.google_impressions],
+                "bing": [comp.bing_clicks, comp.bing_impressions],
+            },
+            "bing_strong_google_weak": compact_table(comp.bing_strong_google_weak, cols),
+            "google_strong_bing_weak": compact_table(comp.google_strong_bing_weak, cols),
+            "shared": compact_table(comp.shared_queries, cols),
+        }
+
+    @mcp.tool()
+    def discover_urls(site_url: str, limit: int = 100) -> list[str]:
+        """Discover canonical page URLs from robots.txt and XML sitemaps for any website."""
+        return get_source("web").list_urls(site_url, limit=limit)
 
     return mcp

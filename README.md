@@ -50,6 +50,13 @@ seootter audit-site https://example.com --limit 50
 seootter index-check example.com https://example.com/guide
 seootter index-report example.com
 
+# Composable GSC query builder & token-efficient TSV/compact output for agents
+seootter query example.com --group-by query --country usa --device mobile --query-contains "price" --format tsv
+seootter query example.com --group-by week --page-contains "/blog/" --days 90 --format compact
+
+# Safe read-only SQL escape hatch across Google, Bing, and IndexStatus
+seootter sql "SELECT site_url, COUNT(*) AS days FROM gscsyncday GROUP BY site_url" --format tsv
+
 # Bing Webmaster Tools sync, stats & Google-vs-Bing comparison
 seootter bing sync example.com
 seootter bing stats example.com --json
