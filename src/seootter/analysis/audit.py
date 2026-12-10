@@ -59,6 +59,54 @@ SCHEMA_SPEC: dict[str, dict[str, list[str]]] = {
         "required": ["name", "url"],
         "recommended": ["logo", "sameAs"],
     },
+    "NewsArticle": {
+        "required": ["headline", "image", "datePublished", "author"],
+        "recommended": ["dateModified", "publisher"],
+    },
+    "Course": {
+        "required": ["name", "description", "provider"],
+        "recommended": ["url", "hasCourseInstance"],
+    },
+    "Dataset": {
+        "required": ["name", "description"],
+        "recommended": ["url", "sameAs", "creator", "license"],
+    },
+    "DiscussionForumPosting": {
+        "required": ["headline", "url", "author"],
+        "recommended": ["datePublished", "text"],
+    },
+    "Event": {
+        "required": ["name", "startDate", "location"],
+        "recommended": ["endDate", "description", "image", "offers"],
+    },
+    "JobPosting": {
+        "required": ["title", "description", "hiringOrganization", "jobLocation", "datePosted"],
+        "recommended": ["validThrough", "employmentType", "baseSalary"],
+    },
+    "Recipe": {
+        "required": ["name", "image"],
+        "recommended": ["author", "prepTime", "cookTime", "recipeIngredient", "recipeInstructions"],
+    },
+    "Review": {
+        "required": ["itemReviewed", "author", "reviewRating"],
+        "recommended": ["datePublished", "reviewBody"],
+    },
+    "SoftwareApplication": {
+        "required": ["name", "offers"],
+        "recommended": ["operatingSystem", "applicationCategory", "aggregateRating"],
+    },
+    "VideoObject": {
+        "required": ["name", "description", "thumbnailUrl", "uploadDate"],
+        "recommended": ["duration", "contentUrl", "embedUrl"],
+    },
+    "HowTo": {
+        "required": ["name", "step"],
+        "recommended": ["totalTime", "supply", "tool"],
+    },
+    "ProfilePage": {
+        "required": ["mainEntity"],
+        "recommended": ["dateCreated", "dateModified"],
+    },
 }
 
 ECOMMERCE_PATH_SEGMENTS = {"product", "products", "item", "shop", "store", "p", "منتج", "متجر"}

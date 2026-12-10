@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from typing import Annotated, Any
+import time
+from typing import Annotated, Any, Literal
 
 import typer
 from rich.console import Console
@@ -18,14 +19,18 @@ from .analysis.brief import build_page_brief
 from .analysis.digest import build_anomaly_digest
 from .analysis.gaps import find_content_gaps
 from .analysis.geo import run_geo_check
+from .analysis.links import suggest_internal_links
 from .analysis.search import (
     compare_google_vs_bing,
     get_aio_drops,
     get_cannibalization,
     get_quick_wins,
+    get_rising_queries,
     get_stored_totals,
     get_top_pages,
     get_top_queries,
+    get_tracked_keyword_ranks,
+    get_yoy_comparison,
     query_search,
     resolve_analysis_window,
 )
@@ -35,6 +40,7 @@ from .formatters import dumps_compact_json, format_tsv
 from .models import DoctorReport, VisibilityReport
 from .providers.bing import BingWebmasterProvider, IndexNowClient, generate_indexnow_key
 from .providers.gsc import GSCProvider, date_window, previous_window
+from .providers.pagespeed import fetch_pagespeed
 
 app = typer.Typer(
     name="seootter",
@@ -43,8 +49,12 @@ app = typer.Typer(
 )
 bing_app = typer.Typer(help="Bing Webmaster Tools sync and weekly query/page analytics.", no_args_is_help=True)
 indexnow_app = typer.Typer(help="IndexNow instant URL submission (CLI-only, with dry-run & key verification).", no_args_is_help=True)
+track_app = typer.Typer(help="Track target money keywords and monitor rank changes over time.", no_args_is_help=True)
+ignore_app = typer.Typer(help="Ignore irrelevant queries so they stay out of wins, rising, and gap reports.", no_args_is_help=True)
 app.add_typer(bing_app, name="bing")
 app.add_typer(indexnow_app, name="indexnow")
+app.add_typer(track_app, name="track")
+app.add_typer(ignore_app, name="ignore")
 console = Console()
 
 
@@ -954,6 +964,348 @@ def digest(
         c = colors[alert.severity]
         table.add_row(f"[{c}]{alert.severity}[/{c}]", alert.site_url, alert.code, alert.message)
     console.print(table)
+
+
+@app.command()
+def pagespeed(
+    url: Annotated[str, typer.Argument(help="Live URL to measure with Google PageSpeed Insights")],
+    strategy: Annotated[Literal["mobile", "desktop"], typer.Option("--strategy")] = "mobile",
+    site: Annotated[str | None, typer.Option("--site", help="Optional site name/ID to save result into seo.db")] = None,
+    api_key: Annotated[str | None, typer.Option("--api-key", help="Optional PS_API_KEY")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Measure Core Web Vitals (Lab Lighthouse + 2026 Real-User CrUX INP/LCP/CLS)."""
+    settings = Settings.load(db_path=db, pagespeed_api_key=api_key)
+    metrics = fetch_pagespeed(url, strategy=strategy, api_key=settings.pagespeed_api_key)
+
+    if site:
+        database = _load_db(db)
+        w = database.resolve_website(site)
+        if w:
+            database.store_pagespeed_result(w.id, metrics)
+
+    if as_json:
+        _emit_json(metrics)
+        return
+
+    console.print(f"[bold]{metrics.url}[/bold] ({metrics.strategy})")
+    table = Table(title="PageSpeed & 2026 Core Web Vitals")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right")
+    table.add_column("Notes", style="dim")
+    table.add_row("Performance", str(metrics.performance_score or "—"), "Lighthouse lab (0-100)")
+    table.add_row("SEO", str(metrics.seo_score or "—"), "Lighthouse lab (0-100)")
+    table.add_row("Accessibility", str(metrics.accessibility_score or "—"), "Lighthouse lab (0-100)")
+    table.add_row("Lab LCP", f"{metrics.lcp_ms} ms" if metrics.lcp_ms is not None else "—", "Target <= 2500 ms")
+    table.add_row("Lab FCP / TBT", f"{metrics.fcp_ms or '—'} ms / {metrics.tbt_ms or '—'} ms", "")
+    table.add_row("Lab CLS", str(metrics.cls if metrics.cls is not None else "—"), "Target <= 0.1")
+    if metrics.field_cwv_status or metrics.field_inp_ms is not None:
+        table.add_row("Field CrUX CWV", str(metrics.field_cwv_status or "—"), str(metrics.field_source or ""))
+        table.add_row(
+            "Field INP (p75)",
+            f"{metrics.field_inp_ms} ms" if metrics.field_inp_ms is not None else "—",
+            "2026 responsiveness gate <= 200 ms",
+        )
+        table.add_row(
+            "Field LCP / CLS",
+            f"{metrics.field_lcp_ms or '—'} ms / {metrics.field_cls if metrics.field_cls is not None else '—'}",
+            "Real Chrome users (28d p75)",
+        )
+    console.print(table)
+
+
+@app.command("ai-search")
+def ai_search_cmd(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    mode: Annotated[str, typer.Option("--mode", help="generative-ai (AI Overviews/AI Mode) or multimodal (Lens/Circle to Search)")] = "generative-ai",
+    dimension: Annotated[str, typer.Option("--dimension", help="page|country|device|date")] = "page",
+    days: Annotated[int, typer.Option("--days")] = 28,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    fmt: Annotated[str, typer.Option("--format", "-f", help="table|compact|tsv|json")] = "table",
+    db: Annotated[str | None, typer.Option("--db")] = None,
+    token: Annotated[str | None, typer.Option("--token")] = None,
+    service_account: Annotated[str | None, typer.Option("--service-account")] = None,
+) -> None:
+    """Query 2026 GSC Generative AI (scope=generativeAi) or Multimodal (type=webMultimodal) traffic."""
+    settings = Settings.load(db_path=db, token_path=token, service_account_path=service_account)
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    provider = GSCProvider(
+        settings.secrets_path,
+        settings.token_path,
+        service_account_path=settings.service_account_path,
+    )
+    res = provider.fetch_ai_search_report(prop, mode=mode, dimension=dimension, days=days, limit=limit)
+    if fmt == "compact":
+        typer.echo(dumps_compact_json(res))
+        return
+    if fmt == "json":
+        _emit_json(res)
+        return
+    if fmt == "tsv":
+        typer.echo(format_tsv(res["columns"], res["rows"]))
+        return
+
+    table = Table(title=f"GSC {mode}: {prop} ({res['window'][0]} → {res['window'][1]})")
+    for col in res["columns"]:
+        table.add_column(str(col), justify="right" if col != dimension else "left", overflow="fold")
+    for row in res["rows"]:
+        table.add_row(str(row[0]), f"{row[1]:,}", f"{row[2]:,}", f"{row[3] * 100:.2f}%", f"{row[4]:.2f}")
+    console.print(table)
+
+
+@app.command()
+def rising(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    min_impressions: Annotated[int, typer.Option("--min-impressions")] = 30,
+    yoy: Annotated[bool, typer.Option("--yoy/--no-yoy", help="Also include Year-over-Year comparison")] = True,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Surface breakout rising queries and Year-over-Year (YoY) traffic comparison."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    window, items = get_rising_queries(database, prop, days=days, min_impressions=min_impressions, limit=limit)
+    yoy_comp = get_yoy_comparison(database, prop, days=days) if yoy else None
+
+    if as_json:
+        _emit_json(
+            {
+                "site_url": prop,
+                "window": window,
+                "yoy": yoy_comp.model_dump() if yoy_comp else None,
+                "rising": [i.model_dump() for i in items],
+            }
+        )
+        return
+
+    if yoy_comp and yoy_comp.has_last_year_data:
+        console.print(
+            f"[bold]YoY ({yoy_comp.current_window[0]}→{yoy_comp.current_window[1]} vs "
+            f"{yoy_comp.last_year_window[0]}→{yoy_comp.last_year_window[1]}):[/bold] "
+            f"Clicks {yoy_comp.last_year.clicks:,} → {yoy_comp.current.clicks:,} ({yoy_comp.click_change_pct:+.1f}%) | "
+            f"Impr {yoy_comp.last_year.impressions:,} → {yoy_comp.current.impressions:,} ({yoy_comp.impression_change_pct:+.1f}%)"
+        )
+    table = Table(title=f"Rising Breakout Queries: {prop} ({window[0]} → {window[1]})")
+    table.add_column("Query", style="bold")
+    table.add_column("Prev→Curr Impr", justify="right")
+    table.add_column("Gain", justify="right", style="green")
+    table.add_column("Clicks", justify="right")
+    table.add_column("Pos", justify="right")
+    for item in items:
+        tag = "NEW" if item.is_new else f"+{item.growth_pct:.0f}%"
+        table.add_row(
+            item.query,
+            f"{item.prev_impressions:,} → {item.curr_impressions:,}",
+            f"+{item.impression_gain:,} ({tag})",
+            f"{item.curr_clicks:,}",
+            f"{item.curr_position:.1f}",
+        )
+    console.print(table)
+
+
+@app.command()
+def links(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    site_url: Annotated[str, typer.Argument(help="Website root URL or sitemap.xml URL to crawl")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    crawl_limit: Annotated[int, typer.Option("--crawl-limit")] = 25,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Zero-ML internal linking suggestions: find crawled pages mentioning a striking-distance target's query."""
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    ws = WebSource()
+    found_urls = ws.list_urls(site_url, limit=crawl_limit)
+    docs = ws.fetch_pages(found_urls, concurrency=8)
+    suggestions = suggest_internal_links(database, prop, docs, days=days, limit=limit)
+
+    if as_json:
+        _emit_json({"site_url": prop, "crawled": len(docs), "suggestions": [s.model_dump() for s in suggestions]})
+        return
+
+    table = Table(title=f"Internal Link Suggestions ({len(suggestions)} found across {len(docs)} pages)")
+    table.add_column("Source Page", overflow="fold")
+    table.add_column("Link To Target", overflow="fold")
+    table.add_column("Anchor / Query", style="bold")
+    table.add_column("Target Impr", justify="right")
+    table.add_column("Pos", justify="right")
+    for s in suggestions:
+        table.add_row(s.source_url, s.target_url, s.anchor_query, f"{s.target_impressions:,}", f"{s.target_position:.1f}")
+    console.print(table)
+
+
+@app.command("index-refresh")
+def index_refresh(
+    site: Annotated[str, typer.Argument(help="Site ID, name, domain, or sc-domain: property")],
+    from_sitemap: Annotated[str, typer.Option("--from-sitemap", help="Website root or sitemap.xml URL")],
+    limit: Annotated[int, typer.Option("--limit", help="Max URLs to inspect via GSC URL Inspection API")] = 20,
+    delay: Annotated[float, typer.Option("--delay", help="Seconds between API calls")] = 0.5,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+    token: Annotated[str | None, typer.Option("--token")] = None,
+    service_account: Annotated[str | None, typer.Option("--service-account")] = None,
+) -> None:
+    """Batch-inspect sitemap URLs via GSC URL Inspection API and save history to SQLite."""
+    settings = Settings.load(db_path=db, token_path=token, service_account_path=service_account)
+    database = _load_db(db)
+    prop = database.resolve_site_url(site)
+    provider = GSCProvider(
+        settings.secrets_path,
+        settings.token_path,
+        service_account_path=settings.service_account_path,
+    )
+    target_urls = WebSource().list_urls(from_sitemap, limit=limit)
+    checked = []
+    errors = []
+    for idx, u in enumerate(target_urls):
+        try:
+            rec = provider.inspect_url(prop, u)
+            database.store_index_status(rec)
+            checked.append(rec.model_dump())
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"url": u, "error": str(exc)})
+        if idx + 1 < len(target_urls) and delay > 0:
+            time.sleep(delay)
+
+    if as_json:
+        _emit_json({"site_url": prop, "checked": len(checked), "errors": errors, "records": checked})
+        return
+    passed = sum(1 for r in checked if r["verdict"] == "PASS")
+    console.print(
+        f"[bold]{prop}[/bold]: inspected {len(checked)} URLs "
+        f"([green]{passed} indexed[/green], [yellow]{len(checked) - passed} not indexed[/yellow], "
+        f"[red]{len(errors)} errors[/red])."
+    )
+
+
+# ── Tracked & Ignored Keywords ───────────────────────────────────────────────
+
+
+@track_app.command("add")
+def track_add(
+    site: Annotated[str, typer.Argument(help="Site ID, name, or domain")],
+    keyword: Annotated[str, typer.Argument(help="Target keyword to track")],
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Pin a target money keyword to track over time."""
+    database = _load_db(db)
+    w = database.resolve_website(site)
+    if not w:
+        raise typer.BadParameter(f"Website {site!r} not found.")
+    kw_id = database.add_tracked_keyword(w.id, keyword)
+    console.print(f"Tracking [bold]{keyword}[/bold] on {w.name} (id={kw_id})")
+
+
+@track_app.command("list")
+def track_list(
+    site: Annotated[str, typer.Argument(help="Site ID, name, or domain")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """List tracked keywords for a site."""
+    database = _load_db(db)
+    w = database.resolve_website(site)
+    if not w:
+        raise typer.BadParameter(f"Website {site!r} not found.")
+    rows = database.list_tracked_keywords(w.id)
+    if as_json:
+        _emit_json(rows)
+        return
+    for r in rows:
+        console.print(f"  [{r['id']}] {r['keyword']}")
+
+
+@track_app.command("delete")
+def track_delete(
+    keyword_id: Annotated[int, typer.Argument(help="Tracked keyword ID")],
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Delete a tracked keyword by ID."""
+    database = _load_db(db)
+    ok = database.delete_tracked_keyword(keyword_id)
+    console.print("Deleted." if ok else f"ID {keyword_id} not found.")
+
+
+@track_app.command("rank")
+def track_rank(
+    site: Annotated[str, typer.Argument(help="Site ID, name, or domain")],
+    days: Annotated[int, typer.Option("--days")] = 28,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Show current vs previous position, clicks, and impressions for every tracked keyword."""
+    database = _load_db(db)
+    prop, window, statuses = get_tracked_keyword_ranks(database, site, days=days)
+    if as_json:
+        _emit_json({"site_url": prop, "window": window, "keywords": [s.model_dump() for s in statuses]})
+        return
+    table = Table(title=f"Tracked Keywords: {prop} ({window[0]} → {window[1]})")
+    table.add_column("ID", justify="right", style="dim")
+    table.add_column("Keyword", style="bold")
+    table.add_column("Impr", justify="right")
+    table.add_column("Clicks", justify="right")
+    table.add_column("Pos (Prev→Curr)", justify="right")
+    table.add_column("Delta", justify="right")
+    for s in statuses:
+        pos_str = f"{s.prev_position or '—'} → {s.curr_position or '—'}"
+        delta_str = "—"
+        if s.position_change is not None:
+            color = "green" if s.position_change < 0 else ("red" if s.position_change > 0 else "dim")
+            delta_str = f"[{color}]{s.position_change:+.1f}[/{color}]"
+        table.add_row(str(s.id), s.keyword, f"{s.curr_impressions:,}", f"{s.curr_clicks:,}", pos_str, delta_str)
+    console.print(table)
+
+
+@ignore_app.command("add")
+def ignore_add(
+    site: Annotated[str, typer.Argument(help="Site ID, name, or domain")],
+    keyword: Annotated[str, typer.Argument(help="Irrelevant keyword to silence from wins/rising")],
+    reason: Annotated[str | None, typer.Option("--reason")] = None,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Ignore an irrelevant query so it no longer pollutes quick-wins or rising reports."""
+    database = _load_db(db)
+    w = database.resolve_website(site)
+    if not w:
+        raise typer.BadParameter(f"Website {site!r} not found.")
+    ig_id = database.add_ignored_keyword(w.id, keyword, reason=reason)
+    console.print(f"Ignored [bold]{keyword}[/bold] on {w.name} (id={ig_id})")
+
+
+@ignore_app.command("list")
+def ignore_list(
+    site: Annotated[str, typer.Argument(help="Site ID, name, or domain")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """List ignored keywords for a site."""
+    database = _load_db(db)
+    w = database.resolve_website(site)
+    if not w:
+        raise typer.BadParameter(f"Website {site!r} not found.")
+    rows = database.list_ignored_keywords(w.id)
+    if as_json:
+        _emit_json(rows)
+        return
+    for r in rows:
+        console.print(f"  [{r['id']}] {r['keyword']} ({r['reason'] or '—'})")
+
+
+@ignore_app.command("delete")
+def ignore_delete(
+    ignored_id: Annotated[int, typer.Argument(help="Ignored keyword ID")],
+    db: Annotated[str | None, typer.Option("--db")] = None,
+) -> None:
+    """Remove a keyword from the ignore list."""
+    database = _load_db(db)
+    ok = database.delete_ignored_keyword(ignored_id)
+    console.print("Removed." if ok else f"ID {ignored_id} not found.")
 
 
 @app.command()

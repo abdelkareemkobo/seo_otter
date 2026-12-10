@@ -373,4 +373,70 @@ class DigestReport(BaseModel):
     alerts: list[AnomalyAlert] = Field(default_factory=list)
 
 
+class PageSpeedMetrics(BaseModel):
+    url: str
+    strategy: Literal["mobile", "desktop"] = "mobile"
+    performance_score: int | None = None
+    accessibility_score: int | None = None
+    best_practices_score: int | None = None
+    seo_score: int | None = None
+    fcp_ms: int | None = None
+    lcp_ms: int | None = None
+    tbt_ms: int | None = None
+    cls: float | None = None
+    si_ms: int | None = None
+    # 2026 Real-User CrUX Field Metrics (75th percentile over 28d; INP <= 200ms is the CWV gate)
+    field_inp_ms: int | None = None
+    field_lcp_ms: int | None = None
+    field_cls: float | None = None
+    field_cwv_status: str | None = None
+    field_source: str | None = None
+    checked_at: str | None = None
+
+
+class TrackedKeywordStatus(BaseModel):
+    id: int
+    keyword: str
+    curr_impressions: int = 0
+    curr_clicks: int = 0
+    curr_position: float | None = None
+    prev_impressions: int = 0
+    prev_clicks: int = 0
+    prev_position: float | None = None
+    position_change: float | None = None
+    top_page: str | None = None
+
+
+class RisingQuery(BaseModel):
+    query: str
+    prev_impressions: int
+    curr_impressions: int
+    impression_gain: int
+    growth_pct: float | None = None
+    curr_clicks: int
+    curr_position: float
+    is_new: bool = False
+
+
+class YoYComparison(BaseModel):
+    site_url: str
+    current_window: list[str]
+    last_year_window: list[str]
+    has_last_year_data: bool = False
+    current: PropertyTotal
+    last_year: PropertyTotal
+    impression_change_pct: float | None = None
+    click_change_pct: float | None = None
+
+
+class InternalLinkSuggestion(BaseModel):
+    source_url: str
+    target_url: str
+    anchor_query: str
+    target_impressions: int
+    target_position: float
+    reason: str
+
+
+
 

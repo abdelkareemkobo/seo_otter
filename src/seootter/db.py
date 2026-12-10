@@ -15,6 +15,7 @@ from .models import (
     IndexReport,
     IndexStatusRecord,
     PageMetric,
+    PageSpeedMetrics,
     QueryMetric,
     Website,
 )
@@ -126,6 +127,25 @@ CREATE TABLE IF NOT EXISTS bing_page_stats (
 
 CREATE INDEX IF NOT EXISTS idx_bing_query_site_date ON bing_query_stats (site_url, date);
 CREATE INDEX IF NOT EXISTS idx_bing_page_site_date ON bing_page_stats (site_url, date);
+
+CREATE TABLE IF NOT EXISTS pagespeedresult (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    website_id INTEGER NOT NULL,
+    url VARCHAR NOT NULL,
+    strategy VARCHAR NOT NULL,
+    performance_score INTEGER,
+    accessibility_score INTEGER,
+    best_practices_score INTEGER,
+    seo_score INTEGER,
+    fcp_ms INTEGER,
+    lcp_ms INTEGER,
+    tbt_ms INTEGER,
+    cumulative_layout_shift FLOAT,
+    si_ms INTEGER,
+    raw_data JSON,
+    created_at DATETIME NOT NULL,
+    FOREIGN KEY (website_id) REFERENCES website (id)
+);
 """
 
 
@@ -651,3 +671,142 @@ class Database:
             }
         finally:
             conn.close()
+
+    # ── Website ID lookup, Tracked & Ignored Keywords, PageSpeed ─────────────
+
+    def resolve_website(self, site: str) -> Website | None:
+        """Resolve site ID, name, domain, or sc-domain property to a registered Website row."""
+        websites = self.list_websites()
+        if site.isdigit():
+            site_id = int(site)
+            for w in websites:
+                if w.id == site_id:
+                    return w
+            return None
+        needle = (
+            site.lower()
+            .strip()
+            .removeprefix("sc-domain:")
+            .removeprefix("https://")
+            .removeprefix("http://")
+            .rstrip("/")
+            .removeprefix("www.")
+        )
+        for w in websites:
+            if needle in (w.name.lower(), w.domain.lower(), w.domain.lower().removeprefix("www.")):
+                return w
+        return None
+
+    def add_tracked_keyword(self, website_id: int, keyword: str) -> int:
+        now = datetime.now(UTC).isoformat(sep=" ")
+        clean = keyword.strip()
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM trackedkeyword WHERE website_id = ? AND LOWER(keyword) = LOWER(?)",
+                (website_id, clean),
+            ).fetchone()
+            if existing:
+                return int(existing["id"])
+            cur = conn.execute(
+                "INSERT INTO trackedkeyword (website_id, keyword, added_at) VALUES (?, ?, ?)",
+                (website_id, clean, now),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_tracked_keywords(self, website_id: int) -> list[dict[str, object]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, keyword, added_at FROM trackedkeyword WHERE website_id = ? ORDER BY id",
+                (website_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_tracked_keyword(self, keyword_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM trackedkeyword WHERE id = ?", (keyword_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def add_ignored_keyword(
+        self, website_id: int, keyword: str, *, reason: str | None = None, url: str | None = None
+    ) -> int:
+        now = datetime.now(UTC).isoformat(sep=" ")
+        clean = keyword.strip()
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM ignoredkeyword WHERE website_id = ? AND LOWER(keyword) = LOWER(?)",
+                (website_id, clean),
+            ).fetchone()
+            if existing:
+                return int(existing["id"])
+            cur = conn.execute(
+                "INSERT INTO ignoredkeyword (website_id, url, keyword, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (website_id, url, clean, reason, now),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_ignored_keywords(self, website_id: int) -> list[dict[str, object]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, keyword, reason, url, created_at FROM ignoredkeyword WHERE website_id = ? ORDER BY id",
+                (website_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_ignored_keyword(self, ignored_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM ignoredkeyword WHERE id = ?", (ignored_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def get_ignored_keyword_set(self, site_url: str) -> set[str]:
+        site = self.resolve_website(site_url)
+        if not site:
+            return set()
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT keyword FROM ignoredkeyword WHERE website_id = ?", (site.id,)
+            ).fetchall()
+        return {str(r["keyword"]).strip().lower() for r in rows if r["keyword"]}
+
+    def store_pagespeed_result(self, website_id: int, metrics: PageSpeedMetrics) -> int:
+        now = metrics.checked_at or datetime.now(UTC).isoformat(sep=" ")
+        with self.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO pagespeedresult "
+                "(website_id, url, strategy, performance_score, accessibility_score, best_practices_score, "
+                "seo_score, fcp_ms, lcp_ms, tbt_ms, cumulative_layout_shift, si_ms, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    website_id,
+                    metrics.url,
+                    metrics.strategy,
+                    metrics.performance_score,
+                    metrics.accessibility_score,
+                    metrics.best_practices_score,
+                    metrics.seo_score,
+                    metrics.fcp_ms,
+                    metrics.lcp_ms,
+                    metrics.tbt_ms,
+                    metrics.cls,
+                    metrics.si_ms,
+                    now,
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def get_latest_pagespeed(
+        self, website_id: int, *, limit: int = 10
+    ) -> list[PageSpeedMetrics]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT url, strategy, performance_score, accessibility_score, best_practices_score, "
+                "seo_score, fcp_ms, lcp_ms, tbt_ms, cumulative_layout_shift AS cls, si_ms, created_at AS checked_at "
+                "FROM pagespeedresult WHERE website_id = ? ORDER BY created_at DESC LIMIT ?",
+                (website_id, limit),
+            ).fetchall()
+        return [PageSpeedMetrics(**dict(r)) for r in rows]

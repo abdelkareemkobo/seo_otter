@@ -110,6 +110,12 @@ def resolve_indexnow_key(explicit: str | None = None) -> str | None:
     return explicit or os.getenv("INDEXNOW_API_KEY")
 
 
+def resolve_pagespeed_api_key(explicit: str | None = None) -> str | None:
+    """Resolve optional Google PageSpeed Insights API key (PS_API_KEY / PAGESPEED_API_KEY)."""
+    _load_env()
+    return explicit or os.getenv("PS_API_KEY") or os.getenv("PAGESPEED_API_KEY")
+
+
 def resolve_service_account_path(explicit: str | Path | None = None) -> Path | None:
     """Resolve optional Google Service Account JSON key for headless/CI GSC access."""
     _load_env()
@@ -130,6 +136,7 @@ class Settings:
     service_account_path: Path | None = None
     bing_api_key: str | None = None
     indexnow_key: str | None = None
+    pagespeed_api_key: str | None = None
 
     @classmethod
     def load(
@@ -140,6 +147,7 @@ class Settings:
         service_account_path: str | Path | None = None,
         bing_api_key: str | None = None,
         indexnow_key: str | None = None,
+        pagespeed_api_key: str | None = None,
     ) -> Settings:
         return cls(
             db_path=resolve_db_path(db_path),
@@ -148,4 +156,5 @@ class Settings:
             service_account_path=resolve_service_account_path(service_account_path),
             bing_api_key=resolve_bing_api_key(bing_api_key),
             indexnow_key=resolve_indexnow_key(indexnow_key),
+            pagespeed_api_key=resolve_pagespeed_api_key(pagespeed_api_key),
         )

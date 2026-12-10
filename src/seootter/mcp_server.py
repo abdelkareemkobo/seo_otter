@@ -22,21 +22,26 @@ from .analysis.brief import build_page_brief
 from .analysis.digest import build_anomaly_digest
 from .analysis.gaps import find_content_gaps
 from .analysis.geo import run_geo_check
+from .analysis.links import suggest_internal_links
 from .analysis.search import (
     compare_google_vs_bing,
     get_aio_drops,
     get_cannibalization,
     get_quick_wins,
+    get_rising_queries,
     get_stored_totals,
     get_top_pages,
     get_top_queries,
+    get_tracked_keyword_ranks,
+    get_yoy_comparison,
     resolve_analysis_window,
 )
 from .analysis.search import query_search as run_query_search
 from .config import Settings
 from .db import Database
 from .formatters import compact_table
-from .providers.gsc import previous_window
+from .providers.gsc import GSCProvider, previous_window
+from .providers.pagespeed import fetch_pagespeed
 
 
 def create_mcp_server(db_path: str | None = None) -> _MCPServer:
@@ -452,5 +457,92 @@ def create_mcp_server(db_path: str | None = None) -> _MCPServer:
             "columns": ["severity", "site_url", "code", "message"],
             "alerts": [[a.severity, a.site_url, a.code, a.message] for a in rep.alerts],
         }
+
+    @mcp.tool()
+    def pagespeed_check(url: str, strategy: str = "mobile") -> dict[str, Any]:
+        """Measure live Lighthouse + 2026 Real-User CrUX Core Web Vitals (INP, LCP, CLS)."""
+        settings = Settings.load(db_path=db_path)
+        strat = "desktop" if strategy == "desktop" else "mobile"
+        return fetch_pagespeed(url, strategy=strat, api_key=settings.pagespeed_api_key).model_dump(
+            exclude_none=True
+        )
+
+    @mcp.tool()
+    def tracked_keywords_rank(site: str, days: int = 28) -> dict[str, Any]:
+        """Check current vs previous rank, clicks, and impressions for all tracked keywords."""
+        db = _db()
+        prop, window, statuses = get_tracked_keyword_ranks(db, site, days=days)
+        return {
+            "site_url": prop,
+            "window": window,
+            **compact_table(
+                statuses,
+                [
+                    "keyword",
+                    "curr_impressions",
+                    "curr_clicks",
+                    "prev_position",
+                    "curr_position",
+                    "position_change",
+                    "top_page",
+                ],
+            ),
+        }
+
+    @mcp.tool()
+    def rising_and_yoy(
+        site: str, days: int = 28, min_impressions: int = 30, limit: int = 20
+    ) -> dict[str, Any]:
+        """Surface breakout rising queries and Year-over-Year (YoY) traffic comparison."""
+        db = _db()
+        prop = db.resolve_site_url(site)
+        window, items = get_rising_queries(
+            db, prop, days=days, min_impressions=min_impressions, limit=limit
+        )
+        yoy = get_yoy_comparison(db, prop, days=days)
+        return {
+            "site_url": prop,
+            "window": window,
+            "yoy": yoy.model_dump(exclude_none=True),
+            **compact_table(
+                items,
+                ["query", "prev_impressions", "curr_impressions", "impression_gain", "growth_pct", "curr_position", "is_new"],
+            ),
+        }
+
+    @mcp.tool()
+    def internal_link_suggestions(
+        site: str, site_url: str, days: int = 28, crawl_limit: int = 25, limit: int = 20
+    ) -> dict[str, Any]:
+        """Zero-ML internal linking opportunities grounded in real GSC striking-distance demand."""
+        db = _db()
+        prop = db.resolve_site_url(site)
+        ws = WebSource()
+        docs = ws.fetch_pages(ws.list_urls(site_url, limit=crawl_limit), concurrency=8)
+        items = suggest_internal_links(db, prop, docs, days=days, limit=limit)
+        return {
+            "site_url": prop,
+            "crawled": len(docs),
+            **compact_table(
+                items, ["source_url", "target_url", "anchor_query", "target_impressions", "target_position"]
+            ),
+        }
+
+    @mcp.tool()
+    def ai_search_performance(
+        site: str, mode: str = "generative-ai", dimension: str = "page", days: int = 28, limit: int = 20
+    ) -> dict[str, Any]:
+        """Query 2026 GSC Generative AI (scope=generativeAi) or Multimodal (type=webMultimodal) traffic."""
+        settings = Settings.load(db_path=db_path)
+        db = _db()
+        prop = db.resolve_site_url(site)
+        provider = GSCProvider(
+            settings.secrets_path,
+            settings.token_path,
+            service_account_path=settings.service_account_path,
+        )
+        return provider.fetch_ai_search_report(
+            prop, mode=mode, dimension=dimension, days=days, limit=limit
+        )
 
     return mcp

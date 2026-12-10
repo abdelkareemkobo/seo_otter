@@ -14,6 +14,9 @@ from ..models import (
     PageMetric,
     PropertyTotal,
     QueryMetric,
+    RisingQuery,
+    TrackedKeywordStatus,
+    YoYComparison,
 )
 from ..providers.gsc import date_window, iter_dates, previous_window
 
@@ -184,9 +187,11 @@ def get_quick_wins(
     max_position: float = 25.0,
     country: str | None = None,
     page_url: str | None = None,
+    exclude_ignored: bool = True,
     limit: int = 20,
 ) -> list[QueryMetric]:
     """Striking-distance queries (high impressions, positions 5–25) with their primary ranking page."""
+    ignored = db.get_ignored_keyword_set(site_url) if exclude_ignored else set()
     clauses = ["site_url = ?", "date BETWEEN ? AND ?", '"query" IS NOT NULL']
     params: list[object] = [site_url, start_date, end_date]
     if country:
@@ -206,12 +211,15 @@ def get_quick_wins(
         "AND (SUM(position * impressions) / NULLIF(SUM(impressions), 0)) BETWEEN ? AND ? "
         "ORDER BY impressions DESC LIMIT ?"
     )
-    params.extend([min_impressions, min_position, max_position, limit])
+    fetch_limit = limit + len(ignored) + 10
+    params.extend([min_impressions, min_position, max_position, fetch_limit])
 
     with db.connect() as conn:
         rows = conn.execute(sql, params).fetchall()
         results: list[QueryMetric] = []
         for r in rows:
+            if ignored and str(r["query"]).strip().lower() in ignored:
+                continue
             top_page = page_url
             if not top_page:
                 p_row = conn.execute(
@@ -231,6 +239,8 @@ def get_quick_wins(
                     page=top_page,
                 )
             )
+            if len(results) >= limit:
+                break
     return results
 
 
@@ -618,3 +628,163 @@ def query_search(
         "rows": rows,
         "row_count": len(rows),
     }
+
+
+def get_tracked_keyword_ranks(
+    db: Database, site: str, *, days: int = 28
+) -> tuple[str, list[str], list[TrackedKeywordStatus]]:
+    """Compute current vs previous period rank & traffic for every tracked keyword on a site."""
+    website = db.resolve_website(site)
+    if not website:
+        raise ValueError(f"Website {site!r} not found in database.")
+    prop = db.resolve_site_url(str(website.id))
+    s_date, e_date = resolve_analysis_window(db, prop, days=days)
+    p_start, p_end = previous_window(s_date, e_date)
+    tracked = db.list_tracked_keywords(website.id)
+
+    results: list[TrackedKeywordStatus] = []
+    with db.connect() as conn:
+        for item in tracked:
+            kw = str(item["keyword"])
+            curr = conn.execute(
+                'SELECT COALESCE(SUM(clicks), 0) AS cl, COALESCE(SUM(impressions), 0) AS im, '
+                "SUM(position * impressions) / NULLIF(SUM(impressions), 0) AS pos "
+                'FROM gscanalytics WHERE site_url = ? AND date BETWEEN ? AND ? AND LOWER("query") = LOWER(?)',
+                (prop, s_date, e_date, kw),
+            ).fetchone()
+            prev = conn.execute(
+                'SELECT COALESCE(SUM(clicks), 0) AS cl, COALESCE(SUM(impressions), 0) AS im, '
+                "SUM(position * impressions) / NULLIF(SUM(impressions), 0) AS pos "
+                'FROM gscanalytics WHERE site_url = ? AND date BETWEEN ? AND ? AND LOWER("query") = LOWER(?)',
+                (prop, p_start, p_end, kw),
+            ).fetchone()
+            p_row = conn.execute(
+                'SELECT page FROM gscanalytics WHERE site_url = ? AND date BETWEEN ? AND ? '
+                'AND LOWER("query") = LOWER(?) AND page IS NOT NULL '
+                "GROUP BY page ORDER BY SUM(impressions) DESC LIMIT 1",
+                (prop, s_date, e_date, kw),
+            ).fetchone()
+
+            c_pos = round(float(curr["pos"]), 2) if curr["pos"] is not None else None
+            p_pos = round(float(prev["pos"]), 2) if prev["pos"] is not None else None
+            # Negative delta means improved rank (e.g. 12 -> 7 = -5.0)
+            delta = round(c_pos - p_pos, 2) if (c_pos is not None and p_pos is not None) else None
+
+            results.append(
+                TrackedKeywordStatus(
+                    id=int(item["id"]),
+                    keyword=kw,
+                    curr_impressions=int(curr["im"] or 0),
+                    curr_clicks=int(curr["cl"] or 0),
+                    curr_position=c_pos,
+                    prev_impressions=int(prev["im"] or 0),
+                    prev_clicks=int(prev["cl"] or 0),
+                    prev_position=p_pos,
+                    position_change=delta,
+                    top_page=p_row["page"] if p_row else None,
+                )
+            )
+    return prop, [s_date, e_date], results
+
+
+def get_rising_queries(
+    db: Database,
+    site_url: str,
+    *,
+    days: int = 28,
+    min_impressions: int = 30,
+    min_gain: int = 20,
+    limit: int = 20,
+) -> tuple[list[str], list[RisingQuery]]:
+    """Surface breakout new and fast-rising queries compared to the preceding equal window."""
+    s_date, e_date = resolve_analysis_window(db, site_url, days=days)
+    p_start, p_end = previous_window(s_date, e_date)
+    ignored = db.get_ignored_keyword_set(site_url)
+
+    sql = """
+    WITH curr AS (
+        SELECT "query",
+               SUM(clicks) AS clicks,
+               SUM(impressions) AS impressions,
+               SUM(position * impressions) / NULLIF(SUM(impressions), 0) AS position
+        FROM gscanalytics
+        WHERE site_url = ? AND date BETWEEN ? AND ? AND "query" IS NOT NULL
+        GROUP BY "query"
+        HAVING SUM(impressions) >= ?
+    ),
+    prev AS (
+        SELECT "query", SUM(impressions) AS impressions
+        FROM gscanalytics
+        WHERE site_url = ? AND date BETWEEN ? AND ? AND "query" IS NOT NULL
+        GROUP BY "query"
+    )
+    SELECT curr."query",
+           COALESCE(prev.impressions, 0) AS prev_imp,
+           curr.impressions AS curr_imp,
+           (curr.impressions - COALESCE(prev.impressions, 0)) AS gain,
+           curr.clicks AS curr_clicks,
+           curr.position AS curr_pos
+    FROM curr
+    LEFT JOIN prev ON curr."query" = prev."query"
+    WHERE (curr.impressions - COALESCE(prev.impressions, 0)) >= ?
+    ORDER BY gain DESC
+    LIMIT ?
+    """
+    with db.connect() as conn:
+        rows = conn.execute(
+            sql,
+            (site_url, s_date, e_date, min_impressions, site_url, p_start, p_end, min_gain, limit + len(ignored) + 10),
+        ).fetchall()
+
+    rising: list[RisingQuery] = []
+    for r in rows:
+        if ignored and str(r["query"]).strip().lower() in ignored:
+            continue
+        prev_imp = int(r["prev_imp"])
+        curr_imp = int(r["curr_imp"])
+        gain = int(r["gain"])
+        growth_pct = round(((curr_imp - prev_imp) / prev_imp) * 100.0, 1) if prev_imp > 0 else None
+        rising.append(
+            RisingQuery(
+                query=r["query"],
+                prev_impressions=prev_imp,
+                curr_impressions=curr_imp,
+                impression_gain=gain,
+                growth_pct=growth_pct,
+                curr_clicks=int(r["curr_clicks"]),
+                curr_position=round(float(r["curr_pos"] or 0.0), 2),
+                is_new=(prev_imp == 0),
+            )
+        )
+        if len(rising) >= limit:
+            break
+    return [s_date, e_date], rising
+
+
+def get_yoy_comparison(
+    db: Database, site_url: str, *, days: int = 28
+) -> YoYComparison:
+    """Compare current window against the exact same dates 1 year earlier (using local history)."""
+    s_date, e_date = resolve_analysis_window(db, site_url, days=days)
+    s_d = date.fromisoformat(s_date)
+    e_d = date.fromisoformat(e_date)
+    ly_start = (s_d - timedelta(days=365)).isoformat()
+    ly_end = (e_d - timedelta(days=365)).isoformat()
+
+    curr = get_stored_totals(db, site_url, s_date, e_date)
+    ly = get_stored_totals(db, site_url, ly_start, ly_end)
+    has_ly = ly.impressions > 0 or ly.clicks > 0
+
+    imp_pct = round(((curr.impressions - ly.impressions) / ly.impressions) * 100.0, 1) if ly.impressions > 0 else None
+    cl_pct = round(((curr.clicks - ly.clicks) / ly.clicks) * 100.0, 1) if ly.clicks > 0 else None
+
+    return YoYComparison(
+        site_url=site_url,
+        current_window=[s_date, e_date],
+        last_year_window=[ly_start, ly_end],
+        has_last_year_data=has_ly,
+        current=curr,
+        last_year=ly,
+        impression_change_pct=imp_pct,
+        click_change_pct=cl_pct,
+    )

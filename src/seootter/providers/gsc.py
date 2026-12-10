@@ -148,8 +148,10 @@ class GSCProvider:
         dimensions: list[str] | None = None,
         row_limit: int = 25000,
         page_url: str | None = None,
+        search_type: str | None = None,
+        scope: str | None = None,
     ) -> list[dict]:
-        """Paginate all API-exposed rows for finalized dates."""
+        """Paginate all API-exposed rows (supports 2026 scope='generativeAi' & type='webMultimodal')."""
         if dimensions is None:
             dimensions = ["query", "page", "country", "device"]
         service = self._get_service()
@@ -160,6 +162,10 @@ class GSCProvider:
             "rowLimit": row_limit,
             "dataState": "final",
         }
+        if search_type:
+            body["type"] = search_type
+        if scope:
+            body["scope"] = scope
         if page_url:
             body["dimensionFilterGroups"] = [
                 {"filters": [{"dimension": "page", "operator": "equals", "expression": page_url}]}
@@ -251,3 +257,45 @@ class GSCProvider:
             indexing_state=res.get("indexingState"),
             robots_txt_state=res.get("robotsTxtState"),
         )
+
+    def fetch_ai_search_report(
+        self,
+        site_url: str,
+        *,
+        mode: str = "generative-ai",
+        dimension: str = "page",
+        days: int = 28,
+        limit: int = 25,
+    ) -> dict[str, Any]:
+        """Query 2026 GSC Generative AI (scope='generativeAi') or Multimodal (type='webMultimodal')."""
+        s_date, e_date = date_window(days=days)
+        scope = "generativeAi" if mode == "generative-ai" else None
+        search_type = "webMultimodal" if mode == "multimodal" else None
+        dims = [dimension] if dimension else []
+        rows = self.fetch_rows(
+            site_url,
+            s_date,
+            e_date,
+            dimensions=dims,
+            row_limit=min(max(limit, 1), 1000),
+            search_type=search_type,
+            scope=scope,
+        )
+        parsed = [
+            [
+                r["keys"][0] if r.get("keys") else "total",
+                int(r.get("impressions", 0)),
+                int(r.get("clicks", 0)),
+                round(float(r.get("ctr", 0.0)), 4),
+                round(float(r.get("position", 0.0)), 2),
+            ]
+            for r in rows[:limit]
+        ]
+        return {
+            "site_url": site_url,
+            "mode": mode,
+            "window": [s_date, e_date],
+            "columns": [dimension or "total", "impr", "clicks", "ctr", "pos"],
+            "rows": parsed,
+            "row_count": len(parsed),
+        }

@@ -186,6 +186,11 @@ def test_mcp_server_registers_tools(tmp_path: Path) -> None:
         "geo_check",
         "anomaly_digest",
         "page_brief",
+        "pagespeed_check",
+        "tracked_keywords_rank",
+        "rising_and_yoy",
+        "internal_link_suggestions",
+        "ai_search_performance",
     }.issubset(tools)
     # IndexNow must stay CLI-only (MCP stays strictly read-only)
     assert all("indexnow" not in name for name in tools)
@@ -512,6 +517,99 @@ def test_orphan_pages_broken_links_and_page_brief(tmp_path: Path, monkeypatch) -
     assert dossier.google_clicks == 26
     assert len(dossier.priorities) >= 1
     assert any("CTR SQUEEZE" in p or "missing_meta_description" in p for p in dossier.priorities)
+
+
+def test_pagespeed_crux_inp_tracked_ignored_rising_yoy_and_links(tmp_path: Path) -> None:
+    from seootter.analysis.links import suggest_internal_links
+    from seootter.analysis.search import (
+        get_rising_queries,
+        get_tracked_keyword_ranks,
+        get_yoy_comparison,
+    )
+    from seootter.providers.pagespeed import parse_pagespeed_response
+
+    # 1. PageSpeed Lab + 2026 CrUX Field INP parsing
+    raw_psi = {
+        "lighthouseResult": {
+            "categories": {
+                "performance": {"score": 0.94},
+                "accessibility": {"score": 0.98},
+                "best-practices": {"score": 1.0},
+                "seo": {"score": 1.0},
+            },
+            "audits": {
+                "first-contentful-paint": {"numericValue": 820.4},
+                "largest-contentful-paint": {"numericValue": 1410.2},
+                "total-blocking-time": {"numericValue": 45.0},
+                "cumulative-layout-shift": {"numericValue": 0.012},
+                "speed-index": {"numericValue": 1150.0},
+            },
+        },
+        "loadingExperience": {
+            "overall_category": "FAST",
+            "metrics": {
+                "INTERACTION_TO_NEXT_PAINT": {"percentile": 112},
+                "LARGEST_CONTENTFUL_PAINT_MS": {"percentile": 1650},
+                "CUMULATIVE_LAYOUT_SHIFT_SCORE": {"percentile": 2},
+            },
+        },
+    }
+    ps = parse_pagespeed_response("https://example.com/", raw_psi, strategy="mobile")
+    assert ps.performance_score == 94
+    assert ps.field_inp_ms == 112
+    assert ps.field_cwv_status == "FAST"
+    assert ps.field_cls == 0.02
+
+    # 2. Store PageSpeed + Tracked & Ignored keywords
+    db = _seed_db(tmp_path)
+    site = db.resolve_website("example.com")
+    assert site is not None
+    db.store_pagespeed_result(site.id, ps)
+    latest_ps = db.get_latest_pagespeed(site.id)
+    assert len(latest_ps) == 1
+    assert latest_ps[0].performance_score == 94
+
+    db.add_tracked_keyword(site.id, "best running shoes")
+    _, _, tracked = get_tracked_keyword_ranks(db, "example.com", days=1)
+    assert len(tracked) == 1
+    assert tracked[0].curr_position == 3.2
+    assert tracked[0].prev_position == 3.0
+
+    # 3. Rising breakout + Ignored filter
+    _, rising_before = get_rising_queries(db, "sc-domain:example.com", days=1, min_impressions=50, min_gain=50)
+    assert any(r.query == "best running shoes" for r in rising_before)
+    db.add_ignored_keyword(site.id, "best running shoes", reason="test ignore")
+    _, rising_after = get_rising_queries(db, "sc-domain:example.com", days=1, min_impressions=50, min_gain=50)
+    assert all(r.query != "best running shoes" for r in rising_after)
+
+    # 4. YoY comparison
+    db.store_gsc_day(
+        "sc-domain:example.com",
+        "2025-10-02",
+        rows=[],
+        totals={"clicks": 10, "impressions": 400, "ctr": 0.025, "position": 9.0},
+    )
+    yoy = get_yoy_comparison(db, "sc-domain:example.com", days=1)
+    assert yoy.has_last_year_data is True
+    assert yoy.impression_change_pct == 200.0
+
+    # 5. Zero-ML GSC-powered internal link suggestions
+    source_doc = parse_html_document(
+        "https://example.com/guide",
+        "<html><head><title>Marathon Guide</title></head><body><h1>Guide</h1><p>If you want cheap running shoes for daily training, pick cushioned soles.</p></body></html>",
+    )
+    target_doc = parse_html_document(
+        "https://example.com/shoes",
+        "<html><head><title>Shoes</title></head><body><h1>Shoes</h1></body></html>",
+    )
+    suggestions = suggest_internal_links(
+        db, "sc-domain:example.com", [source_doc, target_doc], days=1, min_impressions=100
+    )
+    assert len(suggestions) == 1
+    assert suggestions[0].source_url == "https://example.com/guide"
+    assert suggestions[0].target_url == "https://example.com/shoes"
+    assert suggestions[0].anchor_query == "cheap running shoes"
+
 
 
 

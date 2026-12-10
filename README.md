@@ -56,6 +56,22 @@ seootter geo-check https://example.com
 # Portfolio-wide SEO anomaly digest (traffic cliffs, rank drops, AIO CTR drops, stale syncs)
 seootter digest --days 14
 
+# Core Web Vitals (Lab Lighthouse + 2026 CrUX Field INP <= 200ms)
+seootter pagespeed https://example.com --strategy mobile
+
+# 2026 GSC Generative AI (AI Overviews / AI Mode) & Multimodal (Lens / Circle to Search)
+seootter ai-search example.com --mode generative-ai --days 28
+seootter ai-search example.com --mode multimodal --days 28
+
+# Rising breakout queries + Year-over-Year (YoY) comparison & zero-ML internal link suggestions
+seootter rising example.com --days 28
+seootter links example.com https://example.com --crawl-limit 25
+
+# Tracked money keywords & ignored noise filters
+seootter track add example.com "best running shoes"
+seootter track rank example.com --days 28
+seootter ignore add example.com "irrelevant query"
+
 # GSC URL Inspection & stored index coverage report
 seootter index-check example.com https://example.com/guide
 seootter index-report example.com
