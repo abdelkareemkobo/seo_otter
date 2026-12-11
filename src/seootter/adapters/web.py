@@ -21,24 +21,31 @@ _SKIP_HREF_PREFIXES = ("#", "mailto:", "tel:", "javascript:", "data:", "sms:", "
 
 
 def validate_public_url(url: str) -> str:
-    """Reject non-http(s) schemes and private/loopback/link-local hosts to prevent SSRF."""
+    """Reject non-http(s) schemes, non-standard ports, unresolved hosts, and non-global IPs."""
     target = url if "://" in url else f"https://{url}"
     parsed = urlparse(target)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"Unsupported URL: {url!r}")
-    host = parsed.hostname.lower()
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+    if parsed.username or parsed.password:
+        raise ValueError(f"Refusing URL with embedded credentials: {url!r}")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if port not in (80, 443):
+        raise ValueError(f"Refusing non-standard port ({port}) for URL: {url!r}")
+    host = parsed.hostname.lower().rstrip(".")
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".arpa")):
         raise ValueError(f"Refusing to fetch private/local host: {host!r}")
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return target
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"Refusing unresolvable host: {host!r}") from exc
+    if not infos:
+        raise ValueError(f"Refusing unresolvable host: {host!r}")
     for info in infos:
         ip_str = info[4][0]
         try:
             ip = ipaddress.ip_address(ip_str)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                raise ValueError(f"Refusing to fetch non-public IP ({ip_str}) for host {host!r}")
+            if not ip.is_global:
+                raise ValueError(f"Refusing to fetch non-global IP ({ip_str}) for host {host!r}")
         except ValueError as exc:
             if "Refusing" in str(exc):
                 raise

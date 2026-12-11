@@ -1,0 +1,96 @@
+<svg viewBox="0 0 980 510" xmlns="http://www.w3.org/2000/svg" dir="ltr" style="direction:ltr" class="diagram-svg" role="img" aria-label="Approval-first SEO workspace showing site list, recommended fixes awaiting approval, and organic clicks trend"><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}</style><rect width="100%" height="100%" fill="#ffffff"/>
+  <!-- Window outer frame -->
+  <rect x="8" y="8" width="964" height="494" rx="14" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/>
+  <!-- Top chrome -->
+  <line x1="8" y1="46" x2="972" y2="46" stroke="#d1d9e0" stroke-width="1"/>
+  <circle cx="32" cy="27" r="5" fill="#ff5f56"/>
+  <circle cx="50" cy="27" r="5" fill="#ffbd2e"/>
+  <circle cx="68" cy="27" r="5" fill="#27c93f"/>
+  <text x="278" y="31" font-size="13" font-weight="600" fill="#1f2328">SEO Otter · Claude MCP Session</text>
+  <text x="944" y="31" text-anchor="end" font-size="11" fill="#0e7c86" font-weight="600">Read-only · Local</text>
+
+  <!-- Left sidebar -->
+  <rect x="9" y="47" width="232" height="454" fill="#f6f8fa" rx="0"/>
+  <line x1="241" y1="47" x2="241" y2="501" stroke="#d1d9e0" stroke-width="1"/>
+
+  <!-- Sidebar site rows -->
+  <rect x="21" y="64" width="208" height="62" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <circle cx="42" cy="86" r="10" fill="#0e7c86"/>
+  <text x="42" y="90" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">GP</text>
+  <text x="62" y="84" font-size="13" font-weight="600" fill="#1f2328">gpuvec.com</text>
+  <text x="62" y="103" font-size="11" fill="#59636e">3 approvals · pos 4.2</text>
+
+  <circle cx="42" cy="156" r="10" fill="#6366f1"/>
+  <text x="42" y="160" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">RF</text>
+  <text x="62" y="154" font-size="13" font-weight="600" fill="#1f2328">redfit.store</text>
+  <text x="62" y="172" font-size="11" fill="#59636e">Wuilt · 12 product checks</text>
+
+  <circle cx="42" cy="222" r="10" fill="#d97706"/>
+  <text x="42" y="226" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">KA</text>
+  <text x="62" y="220" font-size="13" font-weight="600" fill="#1f2328">kareemai.com</text>
+  <text x="62" y="238" font-size="11" fill="#59636e">GSC + Bing synced</text>
+
+  <circle cx="42" cy="288" r="10" fill="#16a34a"/>
+  <text x="42" y="292" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">SO</text>
+  <text x="62" y="286" font-size="13" font-weight="600" fill="#1f2328">seootter.com</text>
+  <text x="62" y="304" font-size="11" fill="#59636e">All 16 pages green</text>
+
+  <!-- Center approvals column -->
+  <text x="272" y="80" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#59636e">NEEDS YOUR APPROVAL · 3</text>
+
+  <!-- Approval card 1 -->
+  <circle cx="278" cy="112" r="4" fill="#0e7c86"/>
+  <text x="292" y="116" font-size="14" font-weight="600" fill="#1f2328">Add 3 buyer questions to /pricing-guide</text>
+  <text x="292" y="138" font-size="12" fill="#59636e">1,840 impressions at rank #4.2. CTR fell 1.9% on AI Overview queries.</text>
+  <rect x="292" y="152" width="84" height="28" rx="14" fill="#0e7c86"/>
+  <text x="334" y="170" text-anchor="middle" font-size="12" font-weight="600" fill="#fff">Approve</text>
+  <rect x="384" y="152" width="96" height="28" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="432" y="170" text-anchor="middle" font-size="12" font-weight="500" fill="#1f2328">Preview diff</text>
+  <line x1="272" y1="202" x2="704" y2="202" stroke="#d1d9e0" stroke-width="1"/>
+
+  <!-- Approval card 2 -->
+  <circle cx="278" cy="232" r="4" fill="#0e7c86"/>
+  <text x="292" y="236" font-size="14" font-weight="600" fill="#1f2328">Fix cross-domain canonical tag</text>
+  <text x="292" y="258" font-size="12" fill="#59636e">Canonical pointed to old domain and blocked Google indexing.</text>
+  <rect x="292" y="272" width="84" height="28" rx="14" fill="#0e7c86"/>
+  <text x="334" y="290" text-anchor="middle" font-size="12" font-weight="600" fill="#fff">Approve</text>
+  <rect x="384" y="272" width="96" height="28" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="432" y="290" text-anchor="middle" font-size="12" font-weight="500" fill="#1f2328">Preview diff</text>
+  <line x1="272" y1="322" x2="704" y2="322" stroke="#d1d9e0" stroke-width="1"/>
+
+  <!-- Approval card 3 -->
+  <circle cx="278" cy="352" r="4" fill="#0e7c86"/>
+  <text x="292" y="356" font-size="14" font-weight="600" fill="#1f2328">Allow OAI-SearchBot and PerplexityBot</text>
+  <text x="292" y="378" font-size="12" fill="#59636e">robots.txt currently blocks AI search crawlers from product pages.</text>
+  <rect x="292" y="392" width="84" height="28" rx="14" fill="#0e7c86"/>
+  <text x="334" y="410" text-anchor="middle" font-size="12" font-weight="600" fill="#fff">Approve</text>
+  <rect x="384" y="392" width="96" height="28" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="432" y="410" text-anchor="middle" font-size="12" font-weight="500" fill="#1f2328">Preview diff</text>
+
+  <!-- Right KPI column -->
+  <line x1="726" y1="47" x2="726" y2="501" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="752" y="80" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#59636e">ORGANIC CLICKS (28D)</text>
+  <text x="752" y="118" font-size="28" font-weight="700" fill="#1f2328">14,820</text>
+  <text x="854" y="116" font-size="13" font-weight="600" fill="#0e7c86">+34%</text>
+
+  <!-- Clean vertical bars -->
+  <rect x="756" y="216" width="24" height="72" rx="5" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="790" y="196" width="24" height="92" rx="5" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="824" y="206" width="24" height="82" rx="5" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="858" y="176" width="24" height="112" rx="5" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="892" y="156" width="24" height="132" rx="5" fill="#0e7c86"/>
+  <rect x="926" y="142" width="24" height="146" rx="5" fill="#0e7c86" opacity="0.8"/>
+  <line x1="752" y1="296" x2="954" y2="296" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="768" y="314" text-anchor="middle" font-size="11" fill="#59636e">W1</text>
+  <text x="802" y="314" text-anchor="middle" font-size="11" fill="#59636e">W2</text>
+  <text x="836" y="314" text-anchor="middle" font-size="11" fill="#59636e">W3</text>
+  <text x="870" y="314" text-anchor="middle" font-size="11" fill="#59636e">W4</text>
+  <text x="904" y="314" text-anchor="middle" font-size="11" fill="#59636e">W5</text>
+  <text x="938" y="314" text-anchor="middle" font-size="11" fill="#59636e">W6</text>
+
+  <!-- Bottom mini GEO status inside sidebar -->
+  <rect x="752" y="352" width="198" height="96" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <text x="768" y="378" font-size="11" font-weight="700" fill="#59636e">2026 AI SEARCH</text>
+  <text x="768" y="402" font-size="13" font-weight="600" fill="#1f2328">AI Overviews: 1,140</text>
+  <text x="768" y="424" font-size="12" fill="#0e7c86">8 / 8 AI bots allowed</text>
+</svg>
