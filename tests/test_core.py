@@ -164,6 +164,325 @@ def test_ecommerce_product_audit() -> None:
     assert "offers.hasMerchantReturnPolicy" in product_finding.missing_recommended
 
 
+def test_editorial_product_review_and_aggregate_rating_without_offers() -> None:
+    # Editorial review page (modeled on protienai.com/reviews/yava-labs-creatine-pure-300-g)
+    editorial_review_html = """
+    <html lang="ar">
+      <head>
+        <title>مراجعة يافا لابز كرياتين بيور 60 جرعة — 87/100</title>
+        <meta name="description" content="تحليل المكونات والجرعة والقيمة مقابل السعر والمميزات والعيوب لمنتج يافا لابز كرياتين بيور." />
+        <link rel="canonical" href="https://www.protienai.com/reviews/yava-labs-creatine-pure-300-g" />
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Article",
+            "headline": "مراجعة يافا لابز كرياتين بيور",
+            "image": "https://www.protienai.com/images/yava-labs-creatine-pure-300-g.webp",
+            "datePublished": "2026-04-21",
+            "author": {"@type": "Person", "name": "Abdelkareem Elkhateb"}
+          }
+        </script>
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@id": "https://www.protienai.com/reviews/yava-labs-creatine-pure-300-g#product",
+            "@type": "Product",
+            "name": "Yava Labs Creatine Pure",
+            "description": "Creatine monohydrate 300g, 60 servings.",
+            "image": "https://www.protienai.com/images/yava-labs-creatine-pure-300-g.webp",
+            "brand": {"@type": "Brand", "name": "YAVA LABS"},
+            "review": {
+              "@type": "Review",
+              "name": "مراجعة يافا لابز كرياتين بيور",
+              "author": {"@type": "Organization", "name": "بروتين ايه آي"},
+              "reviewBody": "تحليل كامل للمكونات والملصق الغذائي.",
+              "positiveNotes": {
+                "@type": "ItemList",
+                "itemListElement": [
+                  {"@type": "ListItem", "position": 1, "name": "5g serving size"},
+                  {"@type": "ListItem", "position": 2, "name": "5000mg creatine monohydrate"}
+                ]
+              },
+              "negativeNotes": {
+                "@type": "ItemList",
+                "itemListElement": [
+                  {"@type": "ListItem", "position": 1, "name": "No independent lab purity test"}
+                ]
+              },
+              "reviewRating": {
+                "@type": "Rating",
+                "ratingValue": 87,
+                "bestRating": 100,
+                "worstRating": 0
+              }
+            }
+          }
+        </script>
+      </head>
+      <body>
+        <h1>مراجعة يافا لابز كرياتين بيور</h1>
+        <p>Editorial review content explaining ingredients, dosage, and pros and cons.</p>
+        <a href="/reviews">Reviews</a><a href="/about">About</a><a href="/compare">Compare</a>
+      </body>
+    </html>
+    """
+    doc = parse_html_document(
+        "https://www.protienai.com/reviews/yava-labs-creatine-pure-300-g", editorial_review_html
+    )
+    audit = audit_page(doc)
+
+    assert audit.is_ecommerce_page is False
+    product_finding = next(f for f in audit.schema_findings if f.schema_type == "Product")
+    assert product_finding.valid is True
+    assert product_finding.missing_required == []
+    assert product_finding.missing_recommended == []
+    codes = {i.code for i in audit.issues}
+    assert "schema_product_required" not in codes
+    assert "schema_product_merchant_fields" not in codes
+    assert "missing_product_schema" not in codes
+
+    # Editorial pros/cons Product review without reviewRating, image, or offers (Google Product snippet spec)
+    pros_cons_html = """
+    <html>
+      <head>
+        <title>Cheese Knife Pro Editorial Review — Full Test</title>
+        <meta name="description" content="Hands-on editorial review of Cheese Knife Pro covering cutting performance and ergonomics." />
+        <link rel="canonical" href="https://reviews.example.com/reviews/cheese-knife-pro" />
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Cheese Grater Pro",
+            "review": {
+              "@type": "Review",
+              "author": {"@type": "Person", "name": "Pascal Van Cleeff"},
+              "positiveNotes": {
+                "@type": "ItemList",
+                "itemListElement": [
+                  {"@type": "ListItem", "position": 1, "name": "Consistent results"},
+                  {"@type": "ListItem", "position": 2, "name": "Still sharp after many uses"}
+                ]
+              }
+            }
+          }
+        </script>
+      </head>
+      <body><h1>Cheese Grater Pro Review</h1><a href="/a">A</a><a href="/b">B</a><a href="/c">C</a></body>
+    </html>
+    """
+    pros_doc = parse_html_document("https://reviews.example.com/reviews/cheese-knife-pro", pros_cons_html)
+    pros_audit = audit_page(pros_doc)
+    assert pros_audit.is_ecommerce_page is False
+    pros_finding = next(f for f in pros_audit.schema_findings if f.schema_type == "Product")
+    assert pros_finding.valid is True
+    assert pros_finding.missing_required == []
+    assert all(not f.startswith("offers.") for f in pros_finding.missing_recommended)
+    assert "schema_product_merchant_fields" not in {i.code for i in pros_audit.issues}
+
+    # Editorial Product with valid aggregateRating and no offers
+    agg_html = """
+    <html>
+      <head>
+        <title>Executive Anvil Community Rating & Breakdown</title>
+        <meta name="description" content="Aggregated community rating and durability notes for the Executive Anvil." />
+        <link rel="canonical" href="https://reviews.example.com/ratings/executive-anvil" />
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Executive Anvil",
+            "aggregateRating": {
+              "@type": "AggregateRating",
+              "ratingValue": 4.4,
+              "reviewCount": 89
+            }
+          }
+        </script>
+      </head>
+      <body><h1>Executive Anvil</h1><a href="/a">A</a><a href="/b">B</a><a href="/c">C</a></body>
+    </html>
+    """
+    agg_doc = parse_html_document("https://reviews.example.com/ratings/executive-anvil", agg_html)
+    agg_audit = audit_page(agg_doc)
+    assert agg_audit.is_ecommerce_page is False
+    agg_finding = next(f for f in agg_audit.schema_findings if f.schema_type == "Product")
+    assert agg_finding.valid is True
+    assert agg_finding.missing_required == []
+    assert "schema_product_required" not in {i.code for i in agg_audit.issues}
+    assert "schema_product_merchant_fields" not in {i.code for i in agg_audit.issues}
+
+
+def test_product_validation_rejects_missing_data_bogus_reviews_and_broken_offers() -> None:
+    from seootter.analysis.audit import validate_jsonld
+
+    # 1. Missing all of offers, review, aggregateRating
+    _, findings = validate_jsonld([{"@type": "Product", "name": "Bare Product"}])
+    assert findings[0].valid is False
+    assert "offers|review|aggregateRating" in findings[0].missing_required
+
+    # 2. Bogus / placeholder / empty reviews must NOT satisfy Product snippet eligibility
+    bad_reviews = [
+        {},
+        [],
+        {"@type": "Review"},
+        {
+            "@type": "Review",
+            "author": {"@type": "Person", "name": "TBD"},
+            "reviewRating": {"@type": "Rating", "ratingValue": 5},
+        },
+        {
+            "@type": "Review",
+            "author": {"@type": "Person", "name": "Jane Doe"},
+            "reviewBody": "Lorem ipsum dolor sit amet",
+            "reviewRating": {"@type": "Rating", "ratingValue": 4},
+        },
+        {
+            "@type": "Review",
+            "author": {"@type": "Person", "name": "Jane Doe"},
+            "reviewRating": {"@type": "Rating", "ratingValue": 0},
+        },
+        {
+            "@type": "Review",
+            "author": {"@type": "Person", "name": "Jane Doe"},
+            "reviewRating": {"@type": "Rating", "ratingValue": 87},  # >5 without bestRating
+        },
+        {
+            "@type": "Review",
+            "author": {"@type": "Person", "name": "Jane Doe"},
+            "positiveNotes": {
+                "@type": "ItemList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1, "name": "TODO"},
+                    {"@type": "ListItem", "position": 2, "name": "Placeholder"},
+                ],
+            },
+        },
+        {
+            "@type": "Review",
+            "author": {"@type": "Person", "name": "Jane Doe"},
+            "positiveNotes": {
+                "@type": "ItemList",
+                "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Only one note"}],
+            },
+        },
+    ]
+    for bad_review in bad_reviews:
+        _, f = validate_jsonld([{"@type": "Product", "name": "Creatine Pure", "review": bad_review}])
+        assert f[0].valid is False, f"Expected bogus review to fail: {bad_review!r}"
+        assert f[0].missing_required
+
+    # 3. Invalid aggregateRating must NOT satisfy eligibility
+    bad_aggs = [
+        {},
+        {"@type": "AggregateRating", "ratingValue": 4.5},  # missing count
+        {"@type": "AggregateRating", "ratingValue": 4.5, "ratingCount": 0},  # zero count
+        {"@type": "AggregateRating", "ratingValue": "N/A", "reviewCount": 10},
+        {"@type": "AggregateRating", "ratingValue": 6.5, "reviewCount": 10},  # >5 without bestRating
+    ]
+    for bad_agg in bad_aggs:
+        _, f = validate_jsonld([{"@type": "Product", "name": "Creatine Pure", "aggregateRating": bad_agg}])
+        assert f[0].valid is False, f"Expected invalid aggregateRating to fail: {bad_agg!r}"
+
+    # 4. Actual Offer checks preserved: missing price/currency/image or broken offers alongside valid review
+    _, f_no_price = validate_jsonld(
+        [
+            {
+                "@type": "Product",
+                "name": "Whey 2kg",
+                "image": "https://store.example.com/whey.jpg",
+                "offers": {"@type": "Offer", "availability": "https://schema.org/InStock"},
+            }
+        ]
+    )
+    assert f_no_price[0].valid is False
+    assert "offers.price" in f_no_price[0].missing_required
+    assert "offers.priceCurrency" in f_no_price[0].missing_required
+
+    _, f_no_image = validate_jsonld(
+        [
+            {
+                "@type": "Product",
+                "name": "Whey 2kg",
+                "offers": {"@type": "Offer", "price": "49.99", "priceCurrency": "USD"},
+            }
+        ]
+    )
+    assert f_no_image[0].valid is False
+    assert "image" in f_no_image[0].missing_required
+
+    _, f_mixed_broken_offer = validate_jsonld(
+        [
+            {
+                "@type": "Product",
+                "name": "Whey 2kg",
+                "image": "https://store.example.com/whey.jpg",
+                "review": {
+                    "@type": "Review",
+                    "author": {"@type": "Person", "name": "Jane Doe"},
+                    "reviewRating": {"@type": "Rating", "ratingValue": 4.5},
+                },
+                "offers": {"@type": "Offer"},
+            }
+        ]
+    )
+    assert f_mixed_broken_offer[0].valid is False
+    assert "offers.price" in f_mixed_broken_offer[0].missing_required
+
+    # 5. Valid AggregateOffer and priceSpecification Offer + @id graph author resolution
+    _, f_agg_offer = validate_jsonld(
+        [
+            {
+                "@type": "Product",
+                "name": "Anvil",
+                "image": "https://example.com/anvil.jpg",
+                "offers": {"@type": "AggregateOffer", "lowPrice": 119.99, "priceCurrency": "USD"},
+            }
+        ]
+    )
+    assert f_agg_offer[0].valid is True
+    assert "offers.hasMerchantReturnPolicy" not in f_agg_offer[0].missing_recommended
+
+    _, f_spec_offer = validate_jsonld(
+        [
+            {
+                "@type": "Product",
+                "name": "Anvil",
+                "image": "https://example.com/anvil.jpg",
+                "offers": {
+                    "@type": "Offer",
+                    "priceSpecification": {"@type": "PriceSpecification", "price": 9.99, "priceCurrency": "AUD"},
+                },
+            }
+        ]
+    )
+    assert f_spec_offer[0].valid is True
+    assert "offers.price" not in f_spec_offer[0].missing_recommended
+    assert "offers.priceCurrency" not in f_spec_offer[0].missing_recommended
+
+    _, f_graph_ref = validate_jsonld(
+        [
+            {"@id": "https://example.com/#org", "@type": "Organization", "name": "Lab Reviews", "url": "https://example.com/"},
+            {
+                "@type": "Product",
+                "name": "Creatine Pure",
+                "review": {
+                    "@type": "Review",
+                    "author": {"@id": "https://example.com/#org"},
+                    "reviewRating": {"@type": "Rating", "ratingValue": "87%"},
+                },
+            },
+        ]
+    )
+    product_graph = next(f for f in f_graph_ref if f.schema_type == "Product")
+    assert product_graph.valid is True
+
+    # 6. Standalone Offer still enforces required fields
+    _, f_standalone_offer = validate_jsonld([{"@type": "Offer", "price": "19.99"}])
+    assert f_standalone_offer[0].valid is False
+    assert "priceCurrency" in f_standalone_offer[0].missing_required
+    assert "availability" in f_standalone_offer[0].missing_required
+
+
 def test_mcp_server_registers_tools(tmp_path: Path) -> None:
     from seootter.mcp_server import create_mcp_server
 
